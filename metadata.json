@@ -1,0 +1,6 @@
+{
+  "name": "Pollo Frito Sabor Cervanteño - Pedidos & Logística POS",
+  "description": "Plataforma de pedidos en línea, gestor de menú POS, cocina (KDS), despacho a motorizados, seguimiento en tiempo real e impresión térmica.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

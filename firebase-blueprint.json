@@ -1,0 +1,241 @@
+{
+  "entities": {
+    "MenuCategory": {
+      "title": "MenuCategory",
+      "description": "Public restaurant menu category.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sortOrder": { "type": "number" },
+        "iconName": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "sortOrder", "active", "updatedAt"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Public restaurant menu item synchronized with POS.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "posSku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "categoryId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "price": { "type": "number" },
+        "active": { "type": "boolean" },
+        "available": { "type": "boolean" },
+        "prepMinutes": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "posSku", "name", "categoryId", "category", "price", "active", "available", "prepMinutes", "updatedAt"]
+    },
+    "DeliveryZone": {
+      "title": "DeliveryZone",
+      "description": "Geographic Express delivery zone (circle or polygon) with flat fee.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fee": { "type": "number" },
+        "radiusKm": { "type": "number" },
+        "shapeType": { "type": "string", "enum": ["circle", "polygon"] },
+        "color": { "type": "string", "maxLength": 20 },
+        "minOrderAmount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "fee", "radiusKm", "shapeType", "updatedAt"]
+    },
+    "RestaurantSettings": {
+      "title": "RestaurantSettings",
+      "description": "Public store metadata, delivery pricing config, and operating schedule.",
+      "type": "object",
+      "properties": {
+        "restaurantName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "restaurantAddress": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "sinpePhone": { "type": "string", "maxLength": 30 },
+        "sinpeAccountName": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["restaurantName", "restaurantAddress", "updatedAt"]
+    },
+    "DriverPublic": {
+      "title": "DriverPublic",
+      "description": "Non-PII operational profile of an Express delivery driver.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "vehicle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "plate": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "online": { "type": "boolean" },
+        "ratingAvg": { "type": "number" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "vehicle", "plate", "online", "ratingAvg", "lat", "lng", "updatedAt"]
+    },
+    "DriverContact": {
+      "title": "DriverContact",
+      "description": "Isolated PII contact details (email, phone) for a delivery driver.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 5, "maxLength": 120, "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "email", "phone", "updatedAt"]
+    },
+    "CustomerProfile": {
+      "title": "CustomerProfile",
+      "description": "Private customer profile with saved address, preferences, and loyalty points.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 5, "maxLength": 120, "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 240 },
+        "reference": { "type": "string", "maxLength": 240 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "preferredMode": { "type": "string", "enum": ["express", "pickup"] },
+        "preferredPayment": { "type": "string", "enum": ["efectivo", "tarjeta_entrega", "sinpe", "tarjeta_online", "pago_en_local"] },
+        "points": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "phone", "points", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer food order with Express/Pickup status and assigned driver contact snapshot.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "number" },
+        "kitchenCode": { "type": "string", "maxLength": 20 },
+        "customerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverName": { "type": "string", "maxLength": 80 },
+        "driverPhone": { "type": "string", "maxLength": 30 },
+        "driverEmail": { "type": "string", "maxLength": 120 },
+        "driverVehicle": { "type": "string", "maxLength": 80 },
+        "driverPlate": { "type": "string", "maxLength": 24 },
+        "status": { "type": "string", "enum": ["PENDIENTE", "PREPARANDO", "LISTO_DESPACHO", "LISTO_RECOGER", "EN_CAMINO", "ENTREGADO", "RECHAZADO"] },
+        "mode": { "type": "string", "enum": ["express", "pickup"] },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "customerPhone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "customerAddress": { "type": "string", "maxLength": 240 },
+        "subtotal": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "total": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderNumber", "customerUid", "status", "mode", "customerName", "customerPhone", "subtotal", "deliveryFee", "total", "createdAt", "updatedAt"]
+    },
+    "OrderMessage": {
+      "title": "OrderMessage",
+      "description": "In-app real-time chat message between customer, assigned driver, or support on an order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sender": { "type": "string", "enum": ["cliente", "motorizado", "soporte"] },
+        "channel": { "type": "string", "enum": ["motorizado", "soporte"] },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "senderUid", "sender", "channel", "authorName", "text", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized restaurant POS administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 5, "maxLength": 120, "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "DriverShiftClosure": {
+      "title": "DriverShiftClosure",
+      "description": "Daily end-of-shift liquidation and earnings closure record for a driver.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "businessDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "tripsCount": { "type": "number" },
+        "totalEarnings": { "type": "number" },
+        "cashToSettle": { "type": "number" },
+        "sinpeTotal": { "type": "number" },
+        "cardTotal": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 200 },
+        "closedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "driverId", "driverUid", "driverName", "businessDate", "tripsCount", "totalEarnings", "cashToSettle", "sinpeTotal", "cardTotal", "closedAt"]
+    }
+  },
+  "firestore": {
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/MenuCategory" },
+      "description": "Public menu categories readable by all storefront visitors and writable by admins."
+    },
+    "/menu/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Public menu catalog items readable by all storefront visitors and writable by admins."
+    },
+    "/deliveryZones/{zoneId}": {
+      "schema": { "$ref": "#/entities/DeliveryZone" },
+      "description": "Delivery coverage zones and flat rates readable by customers and managed by admins."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/RestaurantSettings" },
+      "description": "Public restaurant pricing, schedule, and store configuration documents."
+    },
+    "/drivers/{driverId}": {
+      "schema": { "$ref": "#/entities/DriverPublic" },
+      "description": "Non-PII operational driver profile (name, vehicle, plate, online status, live GPS)."
+    },
+    "/drivers/{driverId}/contact/{contactDocId}": {
+      "schema": { "$ref": "#/entities/DriverContact" },
+      "description": "Isolated PII contact document (email, phone) restricted to the driver owner and admins."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerProfile" },
+      "description": "Private customer profile storing address, references, preferences, and loyalty points."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders with assigned driver contact snapshot, restricted to customer, assigned driver, or admin."
+    },
+    "/orders/{orderId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/OrderMessage" },
+      "description": "Scalable subcollection for real-time customer-driver and customer-support order messages."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role directory."
+    },
+    "/driverShifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/DriverShiftClosure" },
+      "description": "Immutable daily shift settlement records for drivers."
+    }
+  }
+}

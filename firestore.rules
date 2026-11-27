@@ -1,0 +1,499 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL HARDENED PRIMITIVES
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email == 'josebreco@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidEmail(val) {
+      return val is string
+        && val.size() >= 5
+        && val.size() <= 120
+        && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    // =========================================================================
+    // VALIDATION BLUEPRINTS (Anti-Update-Gap)
+    // =========================================================================
+    function isValidCategory(data) {
+      return data.keys().hasAll(['id', 'name', 'sortOrder', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'sortOrder', 'iconName', 'active', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000
+        && (!('iconName' in data) || (data.iconName is string && data.iconName.size() <= 40))
+        && data.active is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(['id', 'posSku', 'name', 'categoryId', 'category', 'price', 'active', 'available', 'prepMinutes', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'posSku', 'name', 'description', 'categoryId', 'category', 'price', 'active', 'available', 'prepMinutes', 'updatedAt'])
+        && isValidId(data.id)
+        && data.posSku is string && data.posSku.size() >= 1 && data.posSku.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('description' in data) || (data.description is string && data.description.size() <= 400))
+        && isValidId(data.categoryId)
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.price is number && data.price >= 0 && data.price <= 1000000
+        && data.active is bool
+        && data.available is bool
+        && data.prepMinutes is number && data.prepMinutes >= 1 && data.prepMinutes <= 240
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDeliveryZone(data) {
+      return data.keys().hasAll(['id', 'name', 'fee', 'radiusKm', 'shapeType', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'fee', 'radiusKm', 'shapeType', 'color', 'minOrderAmount', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.fee is number && data.fee >= 0 && data.fee <= 100000
+        && data.radiusKm is number && data.radiusKm > 0 && data.radiusKm <= 100
+        && data.shapeType in ['circle', 'polygon']
+        && (!('color' in data) || (data.color is string && data.color.size() <= 20))
+        && (!('minOrderAmount' in data) || (data.minOrderAmount is number && data.minOrderAmount >= 0 && data.minOrderAmount <= 500000))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['restaurantName', 'restaurantAddress', 'updatedAt'])
+        && data.keys().hasOnly(['restaurantName', 'restaurantAddress', 'sinpePhone', 'sinpeAccountName', 'updatedAt'])
+        && data.restaurantName is string && data.restaurantName.size() >= 1 && data.restaurantName.size() <= 120
+        && data.restaurantAddress is string && data.restaurantAddress.size() >= 1 && data.restaurantAddress.size() <= 200
+        && (!('sinpePhone' in data) || (data.sinpePhone is string && data.sinpePhone.size() <= 30))
+        && (!('sinpeAccountName' in data) || (data.sinpeAccountName is string && data.sinpeAccountName.size() <= 100))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDriverPublic(data) {
+      return data.keys().hasAll(['id', 'name', 'vehicle', 'plate', 'online', 'ratingAvg', 'lat', 'lng', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'name', 'vehicle', 'plate', 'online', 'ratingAvg', 'lat', 'lng', 'updatedAt'])
+        && isValidId(data.id)
+        && (!('uid' in data) || isValidId(data.uid))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.vehicle is string && data.vehicle.size() >= 1 && data.vehicle.size() <= 80
+        && data.plate is string && data.plate.size() >= 1 && data.plate.size() <= 24
+        && data.online is bool
+        && data.ratingAvg is number && data.ratingAvg >= 1 && data.ratingAvg <= 5
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDriverContact(data) {
+      return data.keys().hasAll(['driverId', 'email', 'phone', 'updatedAt'])
+        && data.keys().hasOnly(['driverId', 'uid', 'email', 'phone', 'notes', 'updatedAt'])
+        && isValidId(data.driverId)
+        && (!('uid' in data) || isValidId(data.uid))
+        && isValidEmail(data.email)
+        && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 200))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCustomerProfile(data, customerId) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'phone', 'points', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'address', 'reference', 'lat', 'lng', 'preferredMode', 'preferredPayment', 'points', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == customerId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && isValidEmail(data.email)
+        && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && (!('reference' in data) || (data.reference is string && data.reference.size() <= 240))
+        && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180))
+        && (!('preferredMode' in data) || data.preferredMode in ['express', 'pickup'])
+        && (!('preferredPayment' in data) || data.preferredPayment in ['efectivo', 'tarjeta_entrega', 'sinpe', 'tarjeta_online', 'pago_en_local'])
+        && data.points is number && data.points >= 0 && data.points <= 1000000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOrderStatus(st) {
+      return st in ['PENDIENTE', 'PREPARANDO', 'LISTO_DESPACHO', 'LISTO_RECOGER', 'EN_CAMINO', 'ENTREGADO', 'RECHAZADO'];
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['id', 'orderNumber', 'customerUid', 'status', 'mode', 'customerName', 'customerPhone', 'subtotal', 'deliveryFee', 'total', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orderNumber', 'kitchenCode', 'customerUid', 'driverId', 'driverUid', 'driverName', 'driverPhone', 'driverEmail', 'driverVehicle', 'driverPlate', 'status', 'mode', 'customerName', 'customerPhone', 'customerAddress', 'subtotal', 'deliveryFee', 'total', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.orderNumber is number && data.orderNumber >= 1 && data.orderNumber <= 99999999
+        && (!('kitchenCode' in data) || (data.kitchenCode is string && data.kitchenCode.size() <= 20))
+        && isValidId(data.customerUid)
+        && (!('driverId' in data) || isValidId(data.driverId))
+        && (!('driverUid' in data) || isValidId(data.driverUid))
+        && (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 80))
+        && (!('driverPhone' in data) || (data.driverPhone is string && data.driverPhone.size() <= 30))
+        && (!('driverEmail' in data) || isValidEmail(data.driverEmail))
+        && (!('driverVehicle' in data) || (data.driverVehicle is string && data.driverVehicle.size() <= 80))
+        && (!('driverPlate' in data) || (data.driverPlate is string && data.driverPlate.size() <= 24))
+        && isValidOrderStatus(data.status)
+        && data.mode in ['express', 'pickup']
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80
+        && data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 30
+        && (!('customerAddress' in data) || (data.customerAddress is string && data.customerAddress.size() <= 240))
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 5000000
+        && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 500000
+        && data.total is number && data.total >= 0 && data.total <= 5500000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOrderMessage(data, orderId) {
+      return data.keys().hasAll(['id', 'orderId', 'senderUid', 'sender', 'channel', 'authorName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'orderId', 'senderUid', 'sender', 'channel', 'authorName', 'text', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.orderId)
+        && data.orderId == orderId
+        && isValidId(data.senderUid)
+        && data.senderUid == request.auth.uid
+        && data.sender in ['cliente', 'motorizado', 'soporte']
+        && data.channel in ['motorizado', 'soporte']
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 600
+        && data.createdAt == request.time;
+    }
+
+    function isValidAdminUser(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == adminUid
+        && isValidEmail(data.email)
+        && data.role == 'admin'
+        && data.createdAt == request.time;
+    }
+
+    function isValidDriverShift(data) {
+      return data.keys().hasAll(['id', 'driverId', 'driverUid', 'driverName', 'businessDate', 'tripsCount', 'totalEarnings', 'cashToSettle', 'sinpeTotal', 'cardTotal', 'closedAt'])
+        && data.keys().hasOnly(['id', 'driverId', 'driverUid', 'driverName', 'businessDate', 'tripsCount', 'totalEarnings', 'cashToSettle', 'sinpeTotal', 'cardTotal', 'notes', 'closedAt'])
+        && isValidId(data.id)
+        && isValidId(data.driverId)
+        && isValidId(data.driverUid)
+        && data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 80
+        && data.businessDate is string && data.businessDate.size() == 10 && data.businessDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.tripsCount is number && data.tripsCount >= 0 && data.tripsCount <= 10000
+        && data.totalEarnings is number && data.totalEarnings >= 0 && data.totalEarnings <= 50000000
+        && data.cashToSettle is number && data.cashToSettle >= 0 && data.cashToSettle <= 50000000
+        && data.sinpeTotal is number && data.sinpeTotal >= 0 && data.sinpeTotal <= 50000000
+        && data.cardTotal is number && data.cardTotal >= 0 && data.cardTotal <= 50000000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 200))
+        && data.closedAt == request.time;
+    }
+
+    // =========================================================================
+    // PUBLIC CATALOG & STORE SETTINGS (Non-PII)
+    // =========================================================================
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if existing().active == true || isBootstrappedAdmin();
+      allow create, update: if isVerified() && isValidId(categoryId) && isValidCategory(incoming()) && incoming().id == categoryId && isAdmin();
+      allow delete: if isVerified() && isValidId(categoryId) && isAdmin();
+    }
+
+    match /menu/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if existing().active == true || isBootstrappedAdmin();
+      allow create, update: if isVerified() && isValidId(itemId) && isValidMenuItem(incoming()) && incoming().id == itemId && isAdmin();
+      allow delete: if isVerified() && isValidId(itemId) && isAdmin();
+    }
+
+    match /deliveryZones/{zoneId} {
+      allow get: if isValidId(zoneId);
+      allow list: if existing().fee >= 0 || isBootstrappedAdmin();
+      allow create, update: if isVerified() && isValidId(zoneId) && isValidDeliveryZone(incoming()) && incoming().id == zoneId && isAdmin();
+      allow delete: if isVerified() && isValidId(zoneId) && isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'public';
+      allow create, update: if isVerified() && isValidId(settingId) && settingId == 'public' && isValidSettings(incoming()) && isAdmin();
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // DRIVERS — SPLIT COLLECTION (Public Operational Card + Isolated Contact PII)
+    // =========================================================================
+    match /drivers/{driverId} {
+      allow get: if isValidId(driverId);
+      allow list: if isVerified()
+        && (
+          existing().online == true
+          || ('uid' in existing() && existing().uid == request.auth.uid)
+          || isBootstrappedAdmin()
+        );
+
+      allow create: if isVerified()
+        && isValidId(driverId)
+        && isValidDriverPublic(incoming())
+        && incoming().id == driverId
+        && (
+          isAdmin()
+          || ('uid' in incoming() && incoming().uid == request.auth.uid && incoming().ratingAvg == 5.0)
+        );
+
+      allow update: if isVerified()
+        && isValidId(driverId)
+        && isValidDriverPublic(incoming())
+        && incoming().id == existing().id
+        && (
+          isAdmin()
+          || (
+            'uid' in existing()
+            && existing().uid == request.auth.uid
+            && incoming().uid == existing().uid
+            && incoming().ratingAvg == existing().ratingAvg
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'vehicle', 'plate', 'online', 'lat', 'lng', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(driverId) && isAdmin();
+
+      // Pillar 6: Isolated PII Subcollection (email, phone, notes)
+      // Pillar 7: Atomicity Guarantee via existsAfter() on parent driver card
+      match /contact/{contactDocId} {
+        allow get: if isVerified()
+          && isValidId(driverId)
+          && isValidId(contactDocId)
+          && contactDocId == 'info'
+          && (
+            isAdmin()
+            || ('uid' in existing() && existing().uid == request.auth.uid)
+          );
+
+        allow list: if isVerified()
+          && (
+            isBootstrappedAdmin()
+            || ('uid' in existing() && existing().uid == request.auth.uid)
+          );
+
+        allow create: if isVerified()
+          && isValidId(driverId)
+          && isValidId(contactDocId)
+          && contactDocId == 'info'
+          && isValidDriverContact(incoming())
+          && incoming().driverId == driverId
+          && existsAfter(/databases/$(database)/documents/drivers/$(driverId))
+          && (
+            isAdmin()
+            || ('uid' in incoming() && incoming().uid == request.auth.uid)
+          );
+
+        allow update: if isVerified()
+          && isValidId(driverId)
+          && isValidId(contactDocId)
+          && contactDocId == 'info'
+          && isValidDriverContact(incoming())
+          && incoming().driverId == existing().driverId
+          && (
+            isAdmin()
+            || (
+              'uid' in existing()
+              && existing().uid == request.auth.uid
+              && incoming().uid == existing().uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'notes', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerified() && isValidId(driverId) && isValidId(contactDocId) && isAdmin();
+      }
+    }
+
+    // =========================================================================
+    // CUSTOMERS — STRICT OWNER/ADMIN PII ISOLATION
+    // =========================================================================
+    match /customers/{customerId} {
+      allow get: if isVerified() && isValidId(customerId) && (customerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().uid == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerified()
+        && isValidId(customerId)
+        && isValidCustomerProfile(incoming(), customerId)
+        && (
+          isAdmin()
+          || (customerId == request.auth.uid && incoming().points == 0)
+        );
+
+      allow update: if isVerified()
+        && isValidId(customerId)
+        && isValidCustomerProfile(incoming(), customerId)
+        && incoming().uid == existing().uid
+        && (
+          isAdmin()
+          || (
+            customerId == request.auth.uid
+            && incoming().points == existing().points
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'address', 'reference', 'lat', 'lng', 'preferredMode', 'preferredPayment', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(customerId) && isAdmin();
+    }
+
+    // =========================================================================
+    // ORDERS & SCALABLE IN-APP CHAT MESSAGES SUBCOLLECTION
+    // =========================================================================
+    match /orders/{orderId} {
+      allow get: if isVerified()
+        && isValidId(orderId)
+        && (
+          existing().customerUid == request.auth.uid
+          || ('driverUid' in existing() && existing().driverUid == request.auth.uid)
+          || isAdmin()
+        );
+
+      // Pillar 8: Secure List Queries — evaluates resource.data directly without get()/exists()
+      allow list: if isVerified()
+        && (
+          existing().customerUid == request.auth.uid
+          || ('driverUid' in existing() && existing().driverUid == request.auth.uid)
+          || isBootstrappedAdmin()
+        );
+
+      allow create: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().id == orderId
+        && incoming().createdAt == request.time
+        && (
+          isAdmin()
+          || (incoming().customerUid == request.auth.uid && incoming().status == 'PENDIENTE')
+        );
+
+      // Pillar 4 (Tiered Identity), Pillar 6 (Terminal State Locking), Action-Based Updates
+      allow update: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().id == existing().id
+        && incoming().customerUid == existing().customerUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || (
+            !(existing().status in ['ENTREGADO', 'RECHAZADO'])
+            && 'driverUid' in existing()
+            && existing().driverUid == request.auth.uid
+            && incoming().status in ['EN_CAMINO', 'ENTREGADO']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(orderId) && isAdmin();
+
+      // Pillar 1: Master Gate Relational Sync for Customer <-> Driver & Support Messages
+      match /messages/{messageId} {
+        allow get: if isVerified()
+          && isValidId(orderId)
+          && isValidId(messageId)
+          && (
+            isAdmin()
+            || get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+            || (
+              'driverUid' in get(/databases/$(database)/documents/orders/$(orderId)).data
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.driverUid == request.auth.uid
+            )
+          );
+
+        allow list: if isVerified()
+          && (
+            isBootstrappedAdmin()
+            || existing().senderUid == request.auth.uid
+          );
+
+        allow create: if isVerified()
+          && isValidId(orderId)
+          && isValidId(messageId)
+          && isValidOrderMessage(incoming(), orderId)
+          && incoming().id == messageId
+          && exists(/databases/$(database)/documents/orders/$(orderId))
+          && (
+            isAdmin()
+            || (
+              incoming().sender == 'cliente'
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+            )
+            || (
+              incoming().sender == 'motorizado'
+              && incoming().channel == 'motorizado'
+              && 'driverUid' in get(/databases/$(database)/documents/orders/$(orderId)).data
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.driverUid == request.auth.uid
+            )
+          );
+
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(orderId) && isValidId(messageId) && isAdmin();
+      }
+    }
+
+    // =========================================================================
+    // ADMINS DIRECTORY
+    // =========================================================================
+    match /admins/{adminUid} {
+      allow get: if isVerified() && isValidId(adminUid) && (adminUid == request.auth.uid || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create, update: if isVerified() && isValidId(adminUid) && isValidAdminUser(incoming(), adminUid) && isAdmin();
+      allow delete: if isVerified() && isValidId(adminUid) && isAdmin();
+    }
+
+    // =========================================================================
+    // DRIVER DAILY SHIFT CLOSURES (IMMUTABLE LIQUIDATION LOG)
+    // =========================================================================
+    match /driverShifts/{shiftId} {
+      allow get: if isVerified()
+        && isValidId(shiftId)
+        && (existing().driverUid == request.auth.uid || isAdmin());
+
+      allow list: if isVerified()
+        && (existing().driverUid == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerified()
+        && isValidId(shiftId)
+        && isValidDriverShift(incoming())
+        && incoming().id == shiftId
+        && (
+          isAdmin()
+          || (
+            incoming().driverUid == request.auth.uid
+            && exists(/databases/$(database)/documents/drivers/$(incoming().driverId))
+          )
+        );
+
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(shiftId) && isAdmin();
+    }
+  }
+}
