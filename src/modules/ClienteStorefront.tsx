@@ -15,6 +15,10 @@ import {
   estimateRoadDistanceKm,
   isWithinDeliveryCoverage,
   formatCurrency,
+  formatPromoBenefitSummary,
+  evaluatePromotionForCart,
+  evaluateScheduleForMode,
+  resolvePromoBenefitType,
   getOrderCode,
   getPaymentMethodLabel,
   getStatusLabel,
@@ -44,7 +48,6 @@ import {
   UtensilsCrossed,
   ChevronRight,
   ChevronLeft,
-  Search,
   MapPin,
   Loader2,
   BookmarkCheck,
@@ -52,6 +55,7 @@ import {
   Zap,
   Phone,
   Mail,
+  Tag,
 } from 'lucide-react';
 import {
   syncCustomerProfileToFirestore,
@@ -157,8 +161,6 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
 
   const [activeTab, setActiveTab] = useState<ClienteTab>('menu');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [promoDismissed, setPromoDismissed] = useState(false);
 
   // Cart & Product Modal
   const [cart, setCart] = useState<CartEntry[]>([]);
@@ -197,6 +199,8 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
   const [cardExp, setCardExp] = useState('08/28');
   const [cardCvv, setCardCvv] = useState('412');
   const [redeemPoints, setRedeemPoints] = useState(false);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [appliedPromoCode, setAppliedPromoCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [copiedSinpe, setCopiedSinpe] = useState(false);
 
@@ -508,7 +512,29 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
     return orderMode === 'pickup' ? true : Boolean(custAddress.trim());
   }, [custName, custPhone, custAddress, orderMode]);
 
-  const latestPromo = data.promotions[0];
+  const activePromos = useMemo(
+    () => data.promotions.filter((p) => p.active !== false),
+    [data.promotions]
+  );
+
+  const [scheduleTick, setScheduleTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setScheduleTick((t) => t + 1), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const expressScheduleStatus = useMemo(
+    () => evaluateScheduleForMode(data.restaurantSchedule, 'express', new Date()),
+    [data.restaurantSchedule, scheduleTick]
+  );
+
+  const pickupScheduleStatus = useMemo(
+    () => evaluateScheduleForMode(data.restaurantSchedule, 'pickup', new Date()),
+    [data.restaurantSchedule, scheduleTick]
+  );
+
+  const activeModeScheduleStatus =
+    orderMode === 'pickup' ? pickupScheduleStatus : expressScheduleStatus;
 
   const activeOrder = useMemo(() => {
     if (selectedOrderId) {
@@ -553,9 +579,8 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
       .slice(0, 4);
   }, [visibleMenuProducts, cart]);
 
-  // Group filtered products by category in commercial sort order
+  // Group products by category in commercial sort order
   const groupedMenuSections = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     const catsToShow =
       selectedCategoryId === 'ALL'
         ? activeCategories
@@ -563,30 +588,13 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
 
     const sections: { category: MenuCategory; items: MenuItem[] }[] = [];
     for (const cat of catsToShow) {
-      const items = visibleMenuProducts.filter((item) => {
-        if (item.categoryId !== cat.id) return false;
-        if (!q) return true;
-        return (
-          item.name.toLowerCase().includes(q) ||
-          item.description.toLowerCase().includes(q) ||
-          item.category.toLowerCase().includes(q)
-        );
-      });
+      const items = visibleMenuProducts.filter((item) => item.categoryId === cat.id);
       if (items.length > 0) {
         sections.push({ category: cat, items });
       }
     }
     return sections;
-  }, [activeCategories, visibleMenuProducts, selectedCategoryId, searchQuery]);
-
-  // Featured Pollo Frito image from attached POS catalog
-  const heroFeaturedItem = useMemo(() => {
-    return (
-      visibleMenuProducts.find((m) => m.id === 'prod-1787257526012' && m.image) ||
-      visibleMenuProducts.find((m) => m.id === 'prod-1788128567490' && m.image) ||
-      visibleMenuProducts.find((m) => Boolean(m.image))
-    );
-  }, [visibleMenuProducts]);
+  }, [activeCategories, visibleMenuProducts, selectedCategoryId]);
 
   const deliveryPricing = data.deliveryPricing || DEFAULT_DELIVERY_PRICING;
   const [liveDeliveryQuote, setLiveDeliveryQuote] = useState<DeliveryQuote | null>(null);
@@ -659,16 +667,25 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
       return sum + (liveItem.price + modsPrice) * entry.quantity;
     }, 0);
 
+    const promoEval = evaluatePromotionForCart({
+      promotions: data.promotions,
+      menu: data.menu,
+      subtotal,
+      enteredCode: appliedPromoCode,
+    });
+    const promoDiscount = promoEval.promoDiscount || 0;
+
     const distanceKm = orderMode === 'express' ? expressQuote.distanceKm : 0;
     const deliveryFee = orderMode === 'express' ? expressQuote.deliveryFee : 0;
     const withinCoverage = orderMode === 'pickup' ? true : expressQuote.withinCoverage;
 
-    const maxPointsDiscount = Math.floor(subtotal * 0.5);
+    const postPromoSubtotal = Math.max(0, subtotal - promoDiscount);
+    const maxPointsDiscount = Math.floor(postPromoSubtotal * 0.5);
     const availableDiscount = Math.floor(data.customerProfile.points / 10) * 100;
     const loyaltyDiscount = redeemPoints ? Math.min(maxPointsDiscount, availableDiscount) : 0;
     const pointsToRedeem = Math.floor(loyaltyDiscount / 100) * 10;
 
-    const total = Math.max(0, subtotal + deliveryFee - loyaltyDiscount);
+    const total = Math.max(0, subtotal + deliveryFee - promoDiscount - loyaltyDiscount);
     const pointsToEarn = Math.floor(total / 500);
 
     const cashNum = Number(cashGiven) || 0;
@@ -677,6 +694,8 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
 
     return {
       subtotal,
+      promoEval,
+      promoDiscount,
       distanceKm,
       deliveryFee,
       withinCoverage,
@@ -694,7 +713,9 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
   }, [
     cart,
     data.menu,
+    data.promotions,
     data.customerProfile.points,
+    appliedPromoCode,
     orderMode,
     expressQuote,
     redeemPoints,
@@ -799,6 +820,13 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
   };
 
   const handleGoToStep3 = () => {
+    if (!activeModeScheduleStatus.isOpen) {
+      onNotify(
+        activeModeScheduleStatus.reason || 'Esta modalidad está fuera de horario en este momento.',
+        'error'
+      );
+      return;
+    }
     if (!custName.trim() || !custPhone.trim()) {
       onNotify('Ingresa tu nombre completo y teléfono para continuar al pago.', 'error');
       return;
@@ -867,6 +895,7 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
         body: JSON.stringify({
           mode: orderMode,
           redeemPoints: cartCalculations.pointsToRedeem,
+          promoCode: appliedPromoCode || undefined,
           customer: {
             name: custName,
             phone: custPhone,
@@ -899,6 +928,8 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
       }
 
       setCart([]);
+      setAppliedPromoCode('');
+      setPromoCodeInput('');
       setCheckoutStep(1);
       setCartOpen(false);
       setSelectedOrderId(json.order.id);
@@ -1009,34 +1040,72 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
 
   return (
     <div className="min-h-screen bg-[#F8F7F4] text-[#171614]">
-      {/* Slim promotional banner */}
-      {latestPromo && !promoDismissed && (
-        <div className="bg-[#171614] text-white px-4 py-2 text-xs">
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
-            <p className="truncate">
-              <span className="font-semibold text-[#F97316]">{latestPromo.title}:</span>{' '}
-              {latestPromo.message}
-              {latestPromo.promoCode && (
-                <span className="ml-2 font-mono font-semibold text-white">
-                  Código: {latestPromo.promoCode}
-                </span>
-              )}
-            </p>
-            <button
-              onClick={() => setPromoDismissed(true)}
-              aria-label="Cerrar promoción"
-              className="shrink-0 text-neutral-400 hover:text-white transition-colors"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+      {/* Animated Brand Banner with Pollo Motorizado */}
+      <div className="relative overflow-hidden bg-black text-white border-b border-[#272420]">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_18%_50%,rgba(217,78,40,0.18),transparent_55%)]" />
+        <div className="relative mx-auto flex max-w-6xl items-center justify-between gap-4 px-3 sm:px-6 py-2.5 sm:py-3.5">
+          <div className="flex items-center gap-3 sm:gap-5 min-w-0">
+            <div className="relative flex flex-col items-center shrink-0">
+              <div className="relative flex items-center">
+                <img
+                  src="/pollo-motorizado.png?v=1"
+                  alt="Pollo Motorizado Sabor Cervanteño"
+                  className="h-16 sm:h-20 w-auto object-contain animate-pollo-ride select-none"
+                />
+                <div className="hidden sm:flex flex-col gap-1 -ml-1.5 opacity-80 pointer-events-none" aria-hidden="true">
+                  <span className="block h-0.5 w-4 rounded-full bg-[#FBBF24] animate-speed-streak" />
+                  <span className="block h-0.5 w-6 rounded-full bg-[#EF4444] animate-speed-streak" />
+                  <span className="block h-0.5 w-3 rounded-full bg-[#FBBF24] animate-speed-streak" />
+                </div>
+              </div>
+              <div className="w-24 sm:w-28 h-1 overflow-hidden mt-0.5 opacity-70" aria-hidden="true">
+                <div className="flex gap-2 w-[200%] animate-road-scroll">
+                  <span className="h-0.5 w-4 rounded-full bg-[#FBBF24]/70 shrink-0" />
+                  <span className="h-0.5 w-4 rounded-full bg-[#FBBF24]/40 shrink-0" />
+                  <span className="h-0.5 w-4 rounded-full bg-[#FBBF24]/70 shrink-0" />
+                  <span className="h-0.5 w-4 rounded-full bg-[#FBBF24]/40 shrink-0" />
+                  <span className="h-0.5 w-4 rounded-full bg-[#FBBF24]/70 shrink-0" />
+                  <span className="h-0.5 w-4 rounded-full bg-[#FBBF24]/40 shrink-0" />
+                </div>
+              </div>
+            </div>
+
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-[11px] sm:text-xs font-extrabold uppercase tracking-[0.14em] text-[#FBBF24]">
+                Sabor Cervanteño · Con Gusto
+              </p>
+              <h1 className="font-display text-lg sm:text-2xl lg:text-[26px] font-extrabold tracking-tight text-white leading-tight truncate">
+                {data.restaurantName}
+              </h1>
+              <p className="text-[11px] sm:text-xs text-neutral-300 truncate">
+                Pedidos Express a domicilio y retiro en local
+              </p>
+            </div>
+          </div>
+
+          <div className="hidden md:flex flex-col items-end text-right shrink-0 space-y-0.5">
+            <div className="flex items-center gap-3 text-[11px] font-semibold">
+              <span className={expressScheduleStatus.isOpen ? 'text-[#4ADE80]' : 'text-[#FCA5A5]'}>
+                Express: {expressScheduleStatus.openTime}–{expressScheduleStatus.closeTime}
+                {!expressScheduleStatus.isOpen ? ' (Cerrado)' : ''}
+              </span>
+              <span className="text-neutral-600">·</span>
+              <span className={pickupScheduleStatus.isOpen ? 'text-[#4ADE80]' : 'text-[#FCA5A5]'}>
+                Retiro: {pickupScheduleStatus.openTime}–{pickupScheduleStatus.closeTime}
+                {!pickupScheduleStatus.isOpen ? ' (Cerrado)' : ''}
+              </span>
+            </div>
+            <span className="text-[11px] text-neutral-400 max-w-[300px] truncate">
+              {data.restaurantAddress}
+            </span>
           </div>
         </div>
-      )}
+      </div>
 
       {/* Sub-navigation bar for Customer sections */}
       <div className="border-b border-[#E5E2DC] bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-3 sm:px-6 py-2.5 overflow-x-auto">
-          <div className="flex items-center gap-1">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-6 py-2.5 sm:py-3">
+          <div className="flex items-center gap-1 overflow-x-auto max-w-full">
             {[
               { id: 'menu', label: 'Menú' },
               { id: 'tracking', label: 'Seguimiento' },
@@ -1058,12 +1127,19 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
           </div>
 
           <button
+            type="button"
             onClick={openCheckoutDrawer}
-            className="hidden sm:flex items-center gap-2 rounded-lg bg-[#D94E28] px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#BF3F1D] transition-colors whitespace-nowrap shrink-0"
+            className="w-full sm:w-auto flex items-center justify-between sm:justify-center gap-3 rounded-xl bg-[#D94E28] px-5 py-3 sm:px-7 sm:py-3.5 text-sm sm:text-base font-extrabold text-white shadow-md hover:bg-[#BF3F1D] hover:shadow-lg active:scale-[0.99] transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <ShoppingBag className="h-4 w-4" />
-            <span className="tabular-nums">
-              Carrito ({cartCalculations.itemCount}) · {formatCurrency(cartCalculations.subtotal)}
+            <span className="flex items-center gap-2.5">
+              <ShoppingBag className="h-5 w-5 shrink-0" />
+              <span>Carrito</span>
+              <span className="inline-flex min-w-[1.5rem] h-6 items-center justify-center rounded-md bg-black/25 px-1.5 font-mono text-xs sm:text-sm font-bold tabular-nums">
+                {cartCalculations.itemCount}
+              </span>
+            </span>
+            <span className="font-mono text-sm sm:text-base font-extrabold tabular-nums">
+              {formatCurrency(cartCalculations.subtotal)}
             </span>
           </button>
         </div>
@@ -1141,104 +1217,111 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
             </div>
           </section>
 
-          {/* Desktop Storefront Hero Split (hidden on small phones so food is immediately visible) */}
-          <section className="hidden sm:grid grid-cols-1 lg:grid-cols-12 overflow-hidden rounded-2xl border border-[#E5E2DC] bg-white">
-            <div className="lg:col-span-7 flex flex-col justify-center p-8 lg:p-10 space-y-4">
-              <div className="text-xs font-medium text-[#5C5852]">
-                {data.restaurantName} · {data.restaurantAddress} · Abierto ahora
+          {/* Top Promotions or Welcome Banner */}
+          {activePromos.length > 0 ? (
+            <section className="space-y-2.5">
+              <div
+                className={`grid gap-3 ${
+                  activePromos.length === 1
+                    ? 'grid-cols-1'
+                    : activePromos.length === 2
+                    ? 'grid-cols-1 sm:grid-cols-2'
+                    : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                }`}
+              >
+                {activePromos.map((promo) => {
+                  const benefitType = resolvePromoBenefitType(promo);
+                  const summary = formatPromoBenefitSummary(promo, data.menu);
+                  return (
+                    <div
+                      key={promo.id}
+                      className="rounded-2xl border border-[#F5C2B3] bg-gradient-to-br from-[#FFF5F2] via-white to-white px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col justify-between gap-2.5"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <h2 className="font-display text-sm sm:text-base font-bold text-[#171614] leading-snug">
+                            {promo.title}
+                          </h2>
+                          {promo.promoCode && (
+                            <span className="rounded bg-[#171614] px-2 py-0.5 font-mono text-[11px] font-bold text-white shrink-0">
+                              {promo.promoCode}
+                            </span>
+                          )}
+                        </div>
+                        {benefitType !== 'announcement' && (
+                          <p className="text-xs sm:text-sm font-semibold text-[#D94E28]">
+                            {summary}
+                          </p>
+                        )}
+                        {promo.message && (
+                          <p className="text-xs text-[#5C5852] leading-relaxed">
+                            {promo.message}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-[#5C5852]">
+                        <span>
+                          {promo.promoCode && promo.autoApply === false
+                            ? 'Aplica el código en tu carrito'
+                            : benefitType !== 'announcement'
+                            ? 'Se aplica automáticamente en tu carrito'
+                            : 'Promoción vigente'}
+                        </span>
+                        {promo.promoCode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const code = promo.promoCode || '';
+                              setPromoCodeInput(code);
+                              setAppliedPromoCode(code);
+                              setCartOpen(true);
+                              onNotify(`Código ${code} aplicado en tu carrito.`, 'success');
+                            }}
+                            className="rounded-lg bg-[#D94E28] px-3 py-1.5 font-mono text-[11px] font-bold text-white hover:bg-[#BF3F1D] transition-colors shrink-0"
+                          >
+                            Usar {promo.promoCode}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-              <h1 className="font-display text-3xl lg:text-4xl font-bold tracking-tight text-[#171614] [text-wrap:balance]">
-                1. Elige tus platillos favoritos · 2. Entrega · 3. Pago
+            </section>
+          ) : (
+            <section className="rounded-2xl border border-[#E5E2DC] bg-white px-5 py-4 sm:px-6 sm:py-5">
+              <h1 className="font-display text-lg sm:text-2xl font-bold tracking-tight text-[#171614]">
+                Bienvenido Pollo Frito Sabor Cervanteño
               </h1>
-              <p className="text-[15px] leading-relaxed text-[#5C5852] max-w-xl">
-                Arma tu pedido con Pollo Frito, hamburguesas, tacos y empanadas recién hechos. Al
-                finalizar eliges si prefieres envío Express a tu dirección o retiro en el local, y
-                cómo pagar.
-              </p>
-              <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-[#5C5852] tabular-nums">
-                <span>
-                  Saldo Fidelidad:{' '}
-                  <strong className="text-[#171614]">{data.customerProfile.points} pts</strong>
-                </span>
-                <span>·</span>
-                <span>
-                  Catálogo vivo:{' '}
-                  <strong className="text-[#171614]">
-                    {visibleMenuProducts.length} productos en {activeCategories.length} categorías
-                  </strong>
-                </span>
-              </div>
-            </div>
+            </section>
+          )}
 
-            <div className="lg:col-span-5 relative min-h-[240px] bg-[#171614] flex items-center justify-center">
-              {heroFeaturedItem?.image ? (
-                <img
-                  src={heroFeaturedItem.image}
-                  alt={heroFeaturedItem.name}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <UtensilsCrossed className="h-14 w-14 text-[#5C5852]" />
-              )}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
-              <div className="absolute bottom-4 left-4 right-4 flex items-end justify-between text-white">
-                <div>
-                  <p className="text-xs text-neutral-200">
-                    {heroFeaturedItem ? heroFeaturedItem.name : 'Menú conectado al POS'}
-                  </p>
-                  <p className="font-display text-base font-bold">
-                    {heroFeaturedItem ? formatCurrency(heroFeaturedItem.price) : ''}
-                  </p>
-                </div>
+          {/* Sticky Mobile & Desktop Category Tabs */}
+          <div className="sticky top-[52px] z-30 -mx-3 sm:mx-0 px-3 sm:px-0 py-2.5 bg-[#F8F7F4]/95 backdrop-blur border-b sm:border-b-0 border-[#E5E2DC]">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <button
+                onClick={() => setSelectedCategoryId('ALL')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  selectedCategoryId === 'ALL'
+                    ? 'bg-[#D94E28] text-white'
+                    : 'bg-white border border-[#E5E2DC] text-[#5C5852] hover:text-[#171614]'
+                }`}
+              >
+                Todos ({visibleMenuProducts.length})
+              </button>
+              {activeCategories.map((cat) => (
                 <button
-                  onClick={() => setActiveTab('tracking')}
-                  className="rounded-lg bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#171614] hover:bg-white transition-colors whitespace-nowrap shrink-0"
-                >
-                  {activeOrder ? `Seguir ${getOrderCode(activeOrder)}` : 'Seguir pedido'}
-                </button>
-              </div>
-            </div>
-          </section>
-
-          {/* Sticky Mobile & Desktop Category Tabs + Search */}
-          <div className="sticky top-[52px] z-30 -mx-3 sm:mx-0 px-3 sm:px-0 py-2.5 bg-[#F8F7F4]/95 backdrop-blur border-b sm:border-b-0 border-[#E5E2DC] space-y-2.5">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-              <div className="relative w-full md:w-72 md:order-2">
-                <Search className="h-4 w-4 text-[#8C877E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Buscar pollo, tacos, empanadas..."
-                  className="w-full rounded-lg border border-[#E5E2DC] bg-white pl-9 pr-3 py-2 text-sm text-[#171614] placeholder:text-[#8C877E] focus:border-[#D94E28] focus:outline-none"
-                />
-              </div>
-
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:order-1">
-                <button
-                  onClick={() => setSelectedCategoryId('ALL')}
+                  key={cat.id}
+                  onClick={() => setSelectedCategoryId(cat.id)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                    selectedCategoryId === 'ALL'
+                    selectedCategoryId === cat.id
                       ? 'bg-[#D94E28] text-white'
                       : 'bg-white border border-[#E5E2DC] text-[#5C5852] hover:text-[#171614]'
                   }`}
                 >
-                  Todos ({visibleMenuProducts.length})
+                  {cat.name} ({categoryCounts.get(cat.id) || 0})
                 </button>
-                {activeCategories.map((cat) => (
-                  <button
-                    key={cat.id}
-                    onClick={() => setSelectedCategoryId(cat.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                      selectedCategoryId === cat.id
-                        ? 'bg-[#D94E28] text-white'
-                        : 'bg-white border border-[#E5E2DC] text-[#5C5852] hover:text-[#171614]'
-                    }`}
-                  >
-                    {cat.name} ({categoryCounts.get(cat.id) || 0})
-                  </button>
-                ))}
-              </div>
+              ))}
             </div>
           </div>
 
@@ -1468,19 +1551,19 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
 
       {/* STICKY MOBILE BOTTOM CART BAR */}
       {activeTab === 'menu' && cart.length > 0 && !cartOpen && !modalItem && (
-        <div className="sm:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[#E5E2DC] bg-white/95 backdrop-blur px-3 py-3 shadow-lg">
+        <div className="sm:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[#E5E2DC] bg-white/95 backdrop-blur px-3 py-3 shadow-xl">
           <button
             type="button"
             onClick={openCheckoutDrawer}
-            className="w-full flex items-center justify-between rounded-xl bg-[#D94E28] px-4 py-3.5 text-sm font-bold text-white shadow-sm active:bg-[#BF3F1D]"
+            className="w-full flex items-center justify-between rounded-2xl bg-[#D94E28] px-5 py-4 text-base font-extrabold text-white shadow-md active:bg-[#BF3F1D]"
           >
-            <span className="flex items-center gap-2 tabular-nums">
-              <ShoppingBag className="h-4 w-4" />
-              Ver mi pedido ({cartCalculations.itemCount})
+            <span className="flex items-center gap-2.5 tabular-nums">
+              <ShoppingBag className="h-5 w-5 shrink-0" />
+              <span>Ver mi pedido ({cartCalculations.itemCount})</span>
             </span>
-            <span className="flex items-center gap-1 font-mono tabular-nums">
+            <span className="flex items-center gap-1.5 font-mono text-base font-extrabold tabular-nums">
               {formatCurrency(cartCalculations.subtotal)}
-              <ChevronRight className="h-4 w-4" />
+              <ChevronRight className="h-5 w-5 shrink-0" />
             </span>
           </button>
         </div>
@@ -1987,6 +2070,16 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
                         </span>
                       </div>
                     )}
+                    {(activeOrder.promoDiscount || 0) > 0 && (
+                      <div className="flex justify-between text-[#15803D]">
+                        <span>
+                          Promoción ({activeOrder.appliedPromoCode || activeOrder.appliedPromoTitle})
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          -{formatCurrency(activeOrder.promoDiscount || 0)}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between font-display text-base font-bold pt-1">
                       <span>Total</span>
                       <span className="font-mono tabular-nums">
@@ -2184,22 +2277,47 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
           <div className="lg:col-span-7 rounded-xl border border-[#E5E2DC] bg-white p-6 space-y-4">
             <h3 className="font-display text-xl font-bold">Mensajes y Promociones Recibidas</h3>
             <div className="divide-y divide-[#F0EDE7]">
-              {data.promotions.map((promo) => (
-                <div key={promo.id} className="py-4 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="font-semibold text-[#171614]">{promo.title}</h4>
-                    <span className="text-xs text-[#6B665F] tabular-nums">
-                      {new Date(promo.sentAt).toLocaleString('es-CR')}
-                    </span>
-                  </div>
-                  <p className="text-sm text-[#5C5852]">{promo.message}</p>
-                  {promo.promoCode && (
-                    <p className="text-xs font-mono font-semibold text-[#D94E28]">
-                      Código promocional: {promo.promoCode}
-                    </p>
-                  )}
-                </div>
-              ))}
+              {data.promotions
+                .filter((p) => p.active !== false)
+                .map((promo) => {
+                  const hasBenefit = resolvePromoBenefitType(promo) !== 'announcement';
+                  return (
+                    <div key={promo.id} className="py-4 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="font-semibold text-[#171614]">{promo.title}</h4>
+                        <span className="text-xs text-[#6B665F] tabular-nums">
+                          {new Date(promo.sentAt).toLocaleString('es-CR')}
+                        </span>
+                      </div>
+                      {hasBenefit && (
+                        <p className="text-xs font-semibold text-[#15803D]">
+                          {formatPromoBenefitSummary(promo, data.menu)}
+                        </p>
+                      )}
+                      <p className="text-sm text-[#5C5852]">{promo.message}</p>
+                      {promo.promoCode && (
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <p className="text-xs font-mono font-semibold text-[#D94E28]">
+                            Código promocional: {promo.promoCode}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const code = promo.promoCode || '';
+                              setPromoCodeInput(code);
+                              setAppliedPromoCode(code);
+                              setCartOpen(true);
+                              onNotify(`Código ${code} aplicado en tu carrito.`, 'success');
+                            }}
+                            className="rounded-lg bg-[#FFF5F2] border border-[#D94E28]/30 px-2.5 py-1 text-xs font-semibold text-[#D94E28] hover:bg-[#D94E28] hover:text-white transition-colors"
+                          >
+                            Aplicar en carrito
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
             </div>
           </div>
         </main>
@@ -2479,7 +2597,158 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
                               </div>
                             );
                           })}
+
+                          {/* Free Promo Gift Item Row */}
+                          {cartCalculations.promoEval.appliedPromo &&
+                            cartCalculations.promoEval.benefitType === 'free_item' &&
+                            cartCalculations.promoEval.freeItem && (
+                              <div className="flex items-center justify-between gap-3 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-3 py-2.5">
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-[#15803D] flex items-center gap-1.5">
+                                    <Gift className="h-3.5 w-3.5 shrink-0" />
+                                    {cartCalculations.promoEval.freeItem.name} (PROMO GRATIS)
+                                  </p>
+                                  <p className="text-[11px] text-[#166534]">
+                                    Regalo desbloqueado: {cartCalculations.promoEval.appliedPromo.title}
+                                  </p>
+                                </div>
+                                <span className="font-mono text-xs font-bold text-[#15803D] shrink-0">
+                                  GRATIS
+                                </span>
+                              </div>
+                            )}
                         </div>
+
+                        {/* Promo Progress / Applied Discount & Coupon Input */}
+                        {(cartCalculations.promoEval.appliedPromo ||
+                          cartCalculations.promoEval.nextAutoPromo ||
+                          data.promotions.some(
+                            (p) =>
+                              p.active !== false &&
+                              Boolean(p.promoCode) &&
+                              resolvePromoBenefitType(p) !== 'announcement'
+                          )) && (
+                          <div className="rounded-xl border border-[#E5E2DC] bg-[#F8F7F4] p-3.5 space-y-2.5">
+                            {cartCalculations.promoEval.appliedPromo && (
+                              <div className="flex items-start justify-between gap-2 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-3 py-2 text-xs">
+                                <div className="space-y-0.5">
+                                  <p className="font-bold text-[#15803D] flex items-center gap-1.5">
+                                    <Tag className="h-3.5 w-3.5 shrink-0" />
+                                    Promoción aplicada: {cartCalculations.promoEval.appliedPromo.title}
+                                  </p>
+                                  <p className="text-[#166534]">
+                                    {cartCalculations.promoDiscount > 0
+                                      ? `Descuento directo de ${formatCurrency(cartCalculations.promoDiscount)}`
+                                      : formatPromoBenefitSummary(
+                                          cartCalculations.promoEval.appliedPromo,
+                                          data.menu
+                                        )}
+                                  </p>
+                                </div>
+                                {appliedPromoCode && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAppliedPromoCode('');
+                                      setPromoCodeInput('');
+                                    }}
+                                    className="text-[11px] font-semibold text-[#5C5852] hover:text-[#B91C1C] shrink-0"
+                                  >
+                                    Quitar
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {!cartCalculations.promoEval.appliedPromo &&
+                              cartCalculations.promoEval.nextAutoPromo && (
+                                <div className="space-y-1.5 text-xs">
+                                  <p className="font-semibold text-[#171614] flex items-center gap-1.5">
+                                    <Gift className="h-3.5 w-3.5 text-[#D94E28] shrink-0" />
+                                    Te faltan{' '}
+                                    <span className="font-mono text-[#D94E28] tabular-nums">
+                                      {formatCurrency(cartCalculations.promoEval.missingForNextAuto)}
+                                    </span>{' '}
+                                    para ganar:{' '}
+                                    {formatPromoBenefitSummary(
+                                      cartCalculations.promoEval.nextAutoPromo,
+                                      data.menu
+                                    )}
+                                  </p>
+                                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E5E2DC]">
+                                    <div
+                                      className="h-full bg-[#D94E28] transition-all"
+                                      style={{
+                                        width: `${Math.min(
+                                          100,
+                                          Math.round(
+                                            (cartCalculations.subtotal /
+                                              Math.max(
+                                                1,
+                                                cartCalculations.promoEval.nextAutoPromo
+                                                  .minPurchaseAmount || 1
+                                              )) *
+                                              100
+                                          )
+                                        )}%`,
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              )}
+
+                            {data.promotions.some(
+                              (p) =>
+                                p.active !== false &&
+                                Boolean(p.promoCode) &&
+                                resolvePromoBenefitType(p) !== 'announcement'
+                            ) && (
+                              <div className="space-y-1.5">
+                                <div className="flex gap-2">
+                                  <input
+                                    type="text"
+                                    value={promoCodeInput}
+                                    onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                                    placeholder="Código de cupón (opcional)"
+                                    className="flex-1 rounded-lg border border-[#E5E2DC] bg-white px-3 py-1.5 font-mono text-xs uppercase focus:border-[#D94E28] focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const clean = promoCodeInput.trim().toUpperCase();
+                                      if (!clean) {
+                                        setAppliedPromoCode('');
+                                        return;
+                                      }
+                                      setAppliedPromoCode(clean);
+                                    }}
+                                    className="rounded-lg bg-[#171614] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#D94E28] transition-colors shrink-0"
+                                  >
+                                    Aplicar
+                                  </button>
+                                </div>
+                                {cartCalculations.promoEval.codeStatus === 'invalid' && (
+                                  <p className="text-[11px] font-medium text-[#B91C1C]">
+                                    El código ingresado no existe o ya no está activo.
+                                  </p>
+                                )}
+                                {cartCalculations.promoEval.codeStatus === 'below_minimum' &&
+                                  cartCalculations.promoEval.codeTargetPromo && (
+                                    <p className="text-[11px] font-medium text-[#D97706]">
+                                      Te faltan{' '}
+                                      {formatCurrency(cartCalculations.promoEval.missingForCode)} en
+                                      productos para activar este cupón.
+                                    </p>
+                                  )}
+                                {cartCalculations.promoEval.codeStatus === 'unavailable' && (
+                                  <p className="text-[11px] font-medium text-[#B91C1C]">
+                                    El producto de regalo de este cupón está agotado temporalmente.
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         {/* Fast-checkout summary when customer details are already saved */}
                         {hasSavedCheckoutProfile && (
@@ -2566,6 +2835,17 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
                                   ? `${formatCurrency(expressQuote.deliveryFee)} · ${expressQuote.distanceKm} km`
                                   : `Fuera de cobertura (${expressQuote.distanceKm} km)`}
                               </span>
+                              <span
+                                className={`font-mono text-[10px] tabular-nums ${
+                                  expressScheduleStatus.isOpen ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                                }`}
+                              >
+                                {expressScheduleStatus.modeDisabled
+                                  ? 'Hoy no disponible'
+                                  : `Horario ${expressScheduleStatus.openTime}–${expressScheduleStatus.closeTime}${
+                                      !expressScheduleStatus.isOpen ? ' (Cerrado)' : ''
+                                    }`}
+                              </span>
                             </button>
                             <button
                               type="button"
@@ -2578,8 +2858,48 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
                             >
                               <Store className="h-5 w-5" />
                               <span>Retiro en el local</span>
+                              <span className="text-[11px] font-normal text-[#5C5852]">
+                                Sin costo de envío
+                              </span>
+                              <span
+                                className={`font-mono text-[10px] tabular-nums ${
+                                  pickupScheduleStatus.isOpen ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                                }`}
+                              >
+                                {pickupScheduleStatus.modeDisabled
+                                  ? 'Hoy no disponible'
+                                  : `Horario ${pickupScheduleStatus.openTime}–${pickupScheduleStatus.closeTime}${
+                                      !pickupScheduleStatus.isOpen ? ' (Cerrado)' : ''
+                                    }`}
+                              </span>
                             </button>
                           </div>
+
+                          {!activeModeScheduleStatus.isOpen && (
+                            <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#B91C1C] flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-medium">
+                                {activeModeScheduleStatus.reason}
+                              </span>
+                              {orderMode === 'express' && pickupScheduleStatus.isOpen && (
+                                <button
+                                  type="button"
+                                  onClick={() => setOrderMode('pickup')}
+                                  className="rounded-lg bg-[#15803D] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#166534] shrink-0"
+                                >
+                                  Cambiar a Retiro en el local
+                                </button>
+                              )}
+                              {orderMode === 'pickup' && expressScheduleStatus.isOpen && (
+                                <button
+                                  type="button"
+                                  onClick={() => setOrderMode('express')}
+                                  className="rounded-lg bg-[#D94E28] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#BF3F1D] shrink-0"
+                                >
+                                  Cambiar a Express
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         {/* Saved profile status bar inside Step 2 */}
@@ -2791,6 +3111,26 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
                                   {formatCurrency(cartCalculations.subtotal)}
                                 </span>
                               </div>
+                              {cartCalculations.promoDiscount > 0 && (
+                                <div className="flex justify-between text-[#15803D]">
+                                  <span>
+                                    Promoción (
+                                    {cartCalculations.promoEval.appliedPromo?.title || 'Activa'})
+                                  </span>
+                                  <span className="font-mono tabular-nums">
+                                    -{formatCurrency(cartCalculations.promoDiscount)}
+                                  </span>
+                                </div>
+                              )}
+                              {cartCalculations.promoEval.benefitType === 'free_item' &&
+                                cartCalculations.promoEval.freeItem && (
+                                  <div className="flex justify-between text-[#15803D]">
+                                    <span>
+                                      Regalo: {cartCalculations.promoEval.freeItem.name}
+                                    </span>
+                                    <span className="font-mono font-semibold">GRATIS</span>
+                                  </div>
+                                )}
                               {cartCalculations.loyaltyDiscount > 0 && (
                                 <div className="flex justify-between text-[#15803D]">
                                   <span>Canje ({cartCalculations.pointsToRedeem} pts)</span>
@@ -3041,6 +3381,26 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
                                 : 'Gratis'}
                             </span>
                           </div>
+                          {cartCalculations.promoDiscount > 0 && (
+                            <div className="flex justify-between text-[#15803D]">
+                              <span>
+                                Promoción (
+                                {cartCalculations.promoEval.appliedPromo?.title || 'Activa'})
+                              </span>
+                              <span className="font-mono tabular-nums">
+                                -{formatCurrency(cartCalculations.promoDiscount)}
+                              </span>
+                            </div>
+                          )}
+                          {cartCalculations.promoEval.benefitType === 'free_item' &&
+                            cartCalculations.promoEval.freeItem && (
+                              <div className="flex justify-between text-[#15803D]">
+                                <span>
+                                  Regalo: {cartCalculations.promoEval.freeItem.name}
+                                </span>
+                                <span className="font-mono font-semibold">GRATIS</span>
+                              </div>
+                            )}
                           {cartCalculations.loyaltyDiscount > 0 && (
                             <div className="flex justify-between text-[#15803D]">
                               <span>Canje ({cartCalculations.pointsToRedeem} pts)</span>
@@ -3108,7 +3468,9 @@ export const ClienteStorefront: React.FC<ClienteStorefrontProps> = ({
                       >
                         {hasSavedCheckoutProfile
                           ? 'Revisar o editar entrega y datos'
-                          : `Continuar a Entrega y Datos (${formatCurrency(cartCalculations.subtotal)})`}
+                          : `Continuar a Entrega y Datos (${formatCurrency(
+                              Math.max(0, cartCalculations.subtotal - cartCalculations.promoDiscount)
+                            )})`}
                         <ChevronRight className="h-4 w-4" />
                       </button>
                     </div>

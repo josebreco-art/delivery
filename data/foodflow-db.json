@@ -1908,7 +1908,8 @@
       "driverEmail": "carlos.mora@saborcervanteno.cr",
       "driverVehicle": "Moto Honda Navi 110",
       "driverPlate": "M-482910",
-      "driverRatingAvg": 4.9
+      "driverRatingAvg": 4.9,
+      "deliveredAt": "2026-11-23T21:35:38.935Z"
     },
     {
       "id": "ord_1795442768385_4wg1",
@@ -2046,7 +2047,8 @@
       "driverEmail": "carlos.mora@saborcervanteno.cr",
       "driverVehicle": "Moto Honda Navi 110",
       "driverPlate": "M-482910",
-      "driverRatingAvg": 4.9
+      "driverRatingAvg": 4.9,
+      "deliveredAt": "2026-11-23T13:51:55.386Z"
     },
     {
       "id": "ord_seed_1001",
@@ -2145,7 +2147,8 @@
       "driverEmail": "carlos.mora@saborcervanteno.cr",
       "driverVehicle": "Moto Honda Navi 110",
       "driverPlate": "M-482910",
-      "driverRatingAvg": 4.9
+      "driverRatingAvg": 4.9,
+      "deliveredAt": "2026-11-23T13:31:16.326Z"
     }
   ],
   "drivers": [
@@ -2510,5 +2513,6 @@
       "radiusKm": 2.2,
       "color": "#65A30D"
     }
-  ]
+  ],
+  "shiftClosures": []
 }

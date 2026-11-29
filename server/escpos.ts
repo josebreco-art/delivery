@@ -55,7 +55,13 @@ export function formatThermalTicketText(order: Order, restaurantName: string, wi
 
   for (const item of order.items) {
     const stationLabel = getKitchenStationLabel(item.station, item.category);
-    lines.push(padRow(`${item.quantity}x ${item.name}`, formatCurrency(item.lineTotal), cols));
+    lines.push(
+      padRow(
+        `${item.quantity}x ${item.name}`,
+        item.isPromoGift ? 'GRATIS' : formatCurrency(item.lineTotal),
+        cols
+      )
+    );
     lines.push(`   [${stationLabel}] SKU: ${item.posSku}`);
     for (const mod of item.selectedModifiers) {
       lines.push(`   + ${mod.name} (${formatCurrency(mod.price)})`);
@@ -69,6 +75,10 @@ export function formatThermalTicketText(order: Order, restaurantName: string, wi
   lines.push(padRow('SUBTOTAL', formatCurrency(order.subtotal), cols));
   if (order.deliveryFee > 0) {
     lines.push(padRow('ENVIO EXPRESS', formatCurrency(order.deliveryFee), cols));
+  }
+  if ((order.promoDiscount || 0) > 0) {
+    const promoTag = order.appliedPromoCode ? `PROMO (${order.appliedPromoCode})` : 'DESCUENTO PROMO';
+    lines.push(padRow(promoTag, `-${formatCurrency(order.promoDiscount || 0)}`, cols));
   }
   if (order.loyaltyDiscount > 0) {
     lines.push(padRow('CANJE PUNTOS', `-${formatCurrency(order.loyaltyDiscount)}`, cols));

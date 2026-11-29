@@ -290,6 +290,9 @@ export default function App() {
               if (prev.promotions.some((p) => p.id === promo.id)) return prev;
               return { ...prev, promotions: [promo, ...prev.promotions] };
             });
+          } else if (msg.type === 'promotions:updated') {
+            const promotions = msg.payload as PromotionMessage[];
+            setData((prev) => (prev ? { ...prev, promotions } : prev));
           } else if (msg.type === 'printer:job') {
             const job = msg.payload as PrintJobLog;
             setData((prev) => {
@@ -656,13 +659,13 @@ export default function App() {
         )}
       </div>
 
-      {/* Live Toast Feed */}
+      {/* Live Toast Feed (positioned at top so it never overlaps mobile bottom action bars) */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
+        <div className="pointer-events-none fixed top-3 inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-50 flex flex-col items-stretch sm:items-end gap-2 sm:max-w-sm">
           {toasts.map((t) => (
             <div
               key={t.id}
-              className="flex items-center gap-2.5 rounded-xl border border-[#E5E2DC] bg-[#171614] px-4 py-3 text-xs font-medium text-white shadow-lg"
+              className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-[#2F2C28] bg-[#171614]/95 backdrop-blur px-4 py-3 text-xs font-medium text-white shadow-xl"
             >
               {t.tone === 'success' ? (
                 <CheckCircle2 className="h-4 w-4 text-[#4ADE80] shrink-0" />

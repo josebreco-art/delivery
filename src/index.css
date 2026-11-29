@@ -22,3 +22,65 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+@keyframes polloMotoRide {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(-4px, -3px, 0) rotate(-1.5deg);
+  }
+  50% {
+    transform: translate3d(1px, 1px, 0) rotate(0.8deg);
+  }
+  75% {
+    transform: translate3d(-2px, -2px, 0) rotate(-0.8deg);
+  }
+}
+
+@keyframes roadDashScroll {
+  0% {
+    transform: translateX(-48px);
+  }
+  100% {
+    transform: translateX(0px);
+  }
+}
+
+@keyframes speedStreak {
+  0% {
+    opacity: 0.25;
+    transform: translateX(-6px) scaleX(0.85);
+  }
+  50% {
+    opacity: 0.9;
+    transform: translateX(6px) scaleX(1.05);
+  }
+  100% {
+    opacity: 0.25;
+    transform: translateX(-6px) scaleX(0.85);
+  }
+}
+
+.animate-pollo-ride {
+  animation: polloMotoRide 1.9s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-road-scroll {
+  animation: roadDashScroll 0.85s linear infinite;
+  will-change: transform;
+}
+
+.animate-speed-streak {
+  animation: speedStreak 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pollo-ride,
+  .animate-road-scroll,
+  .animate-speed-streak {
+    animation: none;
+  }
+}
+

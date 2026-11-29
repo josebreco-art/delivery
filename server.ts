@@ -10,6 +10,7 @@ import {
   DeliveryPricingConfig,
   DeliveryQuote,
   DeliveryZone,
+  DaySchedule,
   RestaurantSchedule,
   Order,
   OrderLineItem,
@@ -20,6 +21,7 @@ import {
   Driver,
   DriverShiftClosure,
   PromotionMessage,
+  PromoBenefitType,
   SupportMessage,
   PWA_APP_CATALOG,
   DEFAULT_DELIVERY_PRICING,
@@ -32,6 +34,8 @@ import {
   isPointInPolygon,
   getOrderCode,
   getLocalBusinessDateKey,
+  evaluatePromotionForCart,
+  evaluateScheduleForMode,
   RESTAURANT_COORDS,
 } from './src/types.ts';
 import {
@@ -1148,7 +1152,35 @@ async function startServer() {
     const current = state.restaurantSchedule || DEFAULT_RESTAURANT_SCHEDULE;
     const b = req.body || {};
 
-    const weekly = b.weekly || current.weekly;
+    const rawWeekly = (b.weekly && typeof b.weekly === 'object' ? b.weekly : current.weekly) as Record<string, Partial<DaySchedule>>;
+    const weekly: Record<string, DaySchedule> = {};
+    for (const dayKey of ['1', '2', '3', '4', '5', '6', '0']) {
+      const prevDay = current.weekly[dayKey] || DEFAULT_RESTAURANT_SCHEDULE.weekly[dayKey];
+      const nextDay = rawWeekly[dayKey] || {};
+      const openTime = typeof nextDay.openTime === 'string' && nextDay.openTime ? nextDay.openTime : prevDay.openTime;
+      const closeTime = typeof nextDay.closeTime === 'string' && nextDay.closeTime ? nextDay.closeTime : prevDay.closeTime;
+      const pickupOpenTime =
+        typeof nextDay.pickupOpenTime === 'string' && nextDay.pickupOpenTime
+          ? nextDay.pickupOpenTime
+          : prevDay.pickupOpenTime || openTime;
+      const pickupCloseTime =
+        typeof nextDay.pickupCloseTime === 'string' && nextDay.pickupCloseTime
+          ? nextDay.pickupCloseTime
+          : prevDay.pickupCloseTime || closeTime;
+
+      weekly[dayKey] = {
+        enabled: typeof nextDay.enabled === 'boolean' ? nextDay.enabled : prevDay.enabled,
+        openTime,
+        closeTime,
+        expressEnabled:
+          typeof nextDay.expressEnabled === 'boolean' ? nextDay.expressEnabled : prevDay.expressEnabled,
+        pickupEnabled:
+          typeof nextDay.pickupEnabled === 'boolean' ? nextDay.pickupEnabled : prevDay.pickupEnabled,
+        pickupOpenTime,
+        pickupCloseTime,
+      };
+    }
+
     const holidays = Array.isArray(b.holidays) ? b.holidays : current.holidays;
     const specialMessageClosed =
       typeof b.specialMessageClosed === 'string'
@@ -1181,50 +1213,16 @@ async function startServer() {
 
     const mode = body.mode === 'pickup' ? 'pickup' : 'express';
 
-    // Verify operating schedule & holiday closures
+    // Verify operating schedule & holiday closures per mode (Express vs Retiro)
     const schedule = state.restaurantSchedule || DEFAULT_RESTAURANT_SCHEDULE;
-    const nowCostaRica = new Date(
-      new Date().toLocaleString('en-US', { timeZone: 'America/Costa_Rica' })
-    );
-    const dateStr = nowCostaRica.toISOString().slice(0, 10); // "YYYY-MM-DD"
-    const holiday = schedule.holidays.find((h) => h.date === dateStr);
-
-    if (holiday && holiday.closed) {
+    const scheduleCheck = evaluateScheduleForMode(schedule, mode);
+    if (!scheduleCheck.isOpen) {
       return res.status(400).json({
-        error: `Lo sentimos, hoy (${holiday.name}) el restaurante se encuentra cerrado por día festivo.`,
+        error:
+          scheduleCheck.reason ||
+          schedule.specialMessageClosed ||
+          'El restaurante se encuentra cerrado en este momento.',
       });
-    }
-
-    const dayOfWeek = String(nowCostaRica.getDay()); // '0' Sun - '6' Sat
-    const dayConfig = schedule.weekly[dayOfWeek];
-    if (dayConfig) {
-      if (!dayConfig.enabled) {
-        return res.status(400).json({
-          error: schedule.specialMessageClosed || 'El restaurante se encuentra cerrado hoy.',
-        });
-      }
-      if (mode === 'express' && !dayConfig.expressEnabled) {
-        return res.status(400).json({
-          error: 'El servicio Express a domicilio no está disponible en este horario. Puedes elegir Retiro en el local.',
-        });
-      }
-      if (mode === 'pickup' && !dayConfig.pickupEnabled) {
-        return res.status(400).json({
-          error: 'El retiro en el local no está disponible en este horario.',
-        });
-      }
-
-      const currentMinutes = nowCostaRica.getHours() * 60 + nowCostaRica.getMinutes();
-      const [openH, openM] = (holiday?.openTime || dayConfig.openTime || '10:00').split(':').map(Number);
-      const [closeH, closeM] = (holiday?.closeTime || dayConfig.closeTime || '21:00').split(':').map(Number);
-      const openMinutes = openH * 60 + openM;
-      const closeMinutes = closeH * 60 + closeM;
-
-      if (currentMinutes < openMinutes || currentMinutes > closeMinutes) {
-        return res.status(400).json({
-          error: `Fuera de horario de atención (${holiday?.openTime || dayConfig.openTime} a ${holiday?.closeTime || dayConfig.closeTime}). ${schedule.specialMessageClosed || ''}`,
-        });
-      }
     }
     const restaurantCoords = state.restaurantCoords || RESTAURANT_COORDS;
     const customerCoords = body.customer?.coords ?? restaurantCoords;
@@ -1264,6 +1262,57 @@ async function startServer() {
     }
 
     const subtotal = lineItems.reduce((acc, i) => acc + i.lineTotal, 0);
+
+    // Evaluate promotions server-side (fixed amount, percentage, or free menu item)
+    const enteredPromoCode =
+      typeof body.promoCode === 'string' ? body.promoCode.trim().toUpperCase() : '';
+    const promoEval = evaluatePromotionForCart({
+      promotions: state.promotions || [],
+      menu: state.menu,
+      subtotal,
+      enteredCode: enteredPromoCode,
+    });
+
+    if (enteredPromoCode) {
+      if (promoEval.codeStatus === 'invalid') {
+        return res.status(400).json({
+          error: `El código promocional "${enteredPromoCode}" no es válido o ya no está activo.`,
+        });
+      }
+      if (promoEval.codeStatus === 'below_minimum' && promoEval.codeTargetPromo) {
+        return res.status(400).json({
+          error: `El código "${enteredPromoCode}" requiere una compra mínima de ₡${Math.round(
+            promoEval.codeTargetPromo.minPurchaseAmount || 0
+          ).toLocaleString('es-CR')}.`,
+        });
+      }
+      if (promoEval.codeStatus === 'unavailable') {
+        return res.status(400).json({
+          error: `El producto de regalo de la promoción "${enteredPromoCode}" no está disponible en este momento.`,
+        });
+      }
+    }
+
+    if (promoEval.appliedPromo && promoEval.benefitType === 'free_item' && promoEval.freeItem) {
+      const gift = promoEval.freeItem;
+      lineItems.push({
+        menuItemId: gift.id,
+        posSku: gift.posSku,
+        name: `${gift.name} (PROMO GRATIS)`,
+        category: gift.category,
+        station: gift.station || 'ALL',
+        unitPrice: 0,
+        quantity: 1,
+        selectedModifiers: [],
+        notes: `Regalo automático: ${promoEval.appliedPromo.title}`,
+        lineTotal: 0,
+        isPromoGift: true,
+        promoTitle: promoEval.appliedPromo.title,
+      });
+    }
+
+    const promoDiscount = promoEval.promoDiscount || 0;
+
     let distanceKm = 0;
     let deliveryFee = 0;
     let isWithinCov = true;
@@ -1298,15 +1347,16 @@ async function startServer() {
       }
     }
 
-    // Loyalty points redemption (10 pts = ₡100 discount, max 50% of subtotal)
+    // Loyalty points redemption (10 pts = ₡100 discount, max 50% of post-promo subtotal)
+    const postPromoSubtotal = Math.max(0, subtotal - promoDiscount);
     const requestedPoints = Math.max(0, Number(body.redeemPoints) || 0);
     const usablePoints = Math.min(requestedPoints, state.customerProfile.points);
-    const maxDiscount = Math.floor(subtotal * 0.5);
+    const maxDiscount = Math.floor(postPromoSubtotal * 0.5);
     const rawDiscount = Math.floor(usablePoints / 10) * 100;
     const loyaltyDiscount = Math.min(rawDiscount, maxDiscount);
     const pointsRedeemed = Math.floor(loyaltyDiscount / 100) * 10;
 
-    const total = Math.max(0, subtotal + deliveryFee - loyaltyDiscount);
+    const total = Math.max(0, subtotal + deliveryFee - promoDiscount - loyaltyDiscount);
     const pointsEarned = Math.floor(total / 500);
 
     const paymentMethod = mode === 'pickup' ? 'pago_en_local' : body.payment?.method;
@@ -1353,6 +1403,15 @@ async function startServer() {
       loyaltyDiscount,
       pointsRedeemed,
       pointsEarned,
+      ...(promoDiscount > 0 ? { promoDiscount } : {}),
+      ...(promoEval.appliedPromo
+        ? {
+            appliedPromoId: promoEval.appliedPromo.id,
+            appliedPromoTitle: promoEval.appliedPromo.title,
+            appliedPromoCode: promoEval.appliedPromo.promoCode,
+            appliedPromoBenefitType: promoEval.benefitType || undefined,
+          }
+        : {}),
       total,
       payment: {
         method: paymentMethod,
@@ -2172,20 +2231,92 @@ async function startServer() {
     return res.json({ driver, coords, updatedOrderIds });
   });
 
-  // Send promotional campaign message to clients
+  // Send promotional campaign message & optional economic/free-item rule to clients
   app.post('/api/promotions', (req, res) => {
     const state = loadState();
-    const { title, message, promoCode, discountPercent } = req.body;
+    const {
+      title,
+      message,
+      promoCode,
+      benefitType,
+      discountAmount,
+      discountPercent,
+      maxDiscountAmount,
+      freeMenuItemId,
+      minPurchaseAmount,
+      autoApply,
+      active,
+    } = req.body || {};
+
     if (!title || !message) {
       return res.status(400).json({ error: 'Título y mensaje son obligatorios.' });
+    }
+
+    const validBenefitTypes: PromoBenefitType[] = [
+      'announcement',
+      'fixed_amount',
+      'percent',
+      'free_item',
+    ];
+    const resolvedType: PromoBenefitType = validBenefitTypes.includes(benefitType)
+      ? benefitType
+      : Number(discountAmount) > 0
+      ? 'fixed_amount'
+      : Number(discountPercent) > 0
+      ? 'percent'
+      : freeMenuItemId
+      ? 'free_item'
+      : 'announcement';
+
+    const cleanCode = promoCode ? String(promoCode).trim().toUpperCase() : undefined;
+    const minPurchase = Math.max(0, Math.round(Number(minPurchaseAmount) || 0));
+
+    let freeItemName: string | undefined;
+    let resolvedFreeItemId: string | undefined;
+    let resolvedDiscountAmount = 0;
+    let resolvedDiscountPercent = 0;
+    let resolvedMaxDiscount: number | undefined;
+
+    if (resolvedType === 'fixed_amount') {
+      resolvedDiscountAmount = Math.max(0, Math.round(Number(discountAmount) || 0));
+      if (resolvedDiscountAmount <= 0) {
+        return res
+          .status(400)
+          .json({ error: 'Ingresa un monto de descuento mayor a ₡0.' });
+      }
+    } else if (resolvedType === 'percent') {
+      resolvedDiscountPercent = Math.min(100, Math.max(0, Math.round(Number(discountPercent) || 0)));
+      if (resolvedDiscountPercent <= 0) {
+        return res
+          .status(400)
+          .json({ error: 'Ingresa un porcentaje de descuento entre 1% y 100%.' });
+      }
+      const cap = Math.max(0, Math.round(Number(maxDiscountAmount) || 0));
+      resolvedMaxDiscount = cap > 0 ? cap : undefined;
+    } else if (resolvedType === 'free_item') {
+      const targetItem = state.menu.find((m) => m.id === String(freeMenuItemId || ''));
+      if (!targetItem) {
+        return res
+          .status(400)
+          .json({ error: 'Selecciona un producto válido del menú para regalar.' });
+      }
+      resolvedFreeItemId = targetItem.id;
+      freeItemName = targetItem.name;
     }
 
     const promo: PromotionMessage = {
       id: `promo_${Date.now()}`,
       title: String(title).trim(),
       message: String(message).trim(),
-      promoCode: promoCode ? String(promoCode).trim().toUpperCase() : undefined,
-      discountPercent: Number(discountPercent) || 0,
+      promoCode: cleanCode || undefined,
+      benefitType: resolvedType,
+      ...(resolvedDiscountAmount > 0 ? { discountAmount: resolvedDiscountAmount } : {}),
+      ...(resolvedDiscountPercent > 0 ? { discountPercent: resolvedDiscountPercent } : {}),
+      ...(resolvedMaxDiscount ? { maxDiscountAmount: resolvedMaxDiscount } : {}),
+      ...(resolvedFreeItemId ? { freeMenuItemId: resolvedFreeItemId, freeMenuItemName: freeItemName } : {}),
+      ...(minPurchase > 0 ? { minPurchaseAmount: minPurchase } : {}),
+      autoApply: resolvedType !== 'announcement' ? (autoApply !== undefined ? Boolean(autoApply) : !cleanCode) : false,
+      active: active !== undefined ? Boolean(active) : true,
       sentAt: new Date().toISOString(),
     };
 
@@ -2193,7 +2324,42 @@ async function startServer() {
     saveState(state);
 
     broadcast('promotion:created', promo);
+    broadcast('promotions:updated', state.promotions);
     return res.status(201).json({ promo, promotions: state.promotions });
+  });
+
+  app.patch('/api/promotions/:id', (req, res) => {
+    const state = loadState();
+    const promo = state.promotions.find((p) => p.id === req.params.id);
+    if (!promo) {
+      return res.status(404).json({ error: 'Promoción no encontrada.' });
+    }
+    const { active, autoApply, minPurchaseAmount } = req.body || {};
+    if (active !== undefined) {
+      promo.active = Boolean(active);
+    }
+    if (autoApply !== undefined) {
+      promo.autoApply = Boolean(autoApply);
+    }
+    if (minPurchaseAmount !== undefined) {
+      const nextMin = Math.max(0, Math.round(Number(minPurchaseAmount) || 0));
+      promo.minPurchaseAmount = nextMin > 0 ? nextMin : undefined;
+    }
+    saveState(state);
+    broadcast('promotions:updated', state.promotions);
+    return res.json({ promo, promotions: state.promotions });
+  });
+
+  app.delete('/api/promotions/:id', (req, res) => {
+    const state = loadState();
+    const prevLen = state.promotions.length;
+    state.promotions = state.promotions.filter((p) => p.id !== req.params.id);
+    if (state.promotions.length === prevLen) {
+      return res.status(404).json({ error: 'Promoción no encontrada.' });
+    }
+    saveState(state);
+    broadcast('promotions:updated', state.promotions);
+    return res.json({ promotions: state.promotions });
   });
 
   // ============================================================================

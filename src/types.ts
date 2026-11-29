@@ -74,6 +74,8 @@ export interface OrderLineItem {
   selectedModifiers: MenuModifier[];
   notes?: string;
   lineTotal: number;
+  isPromoGift?: boolean;
+  promoTitle?: string;
 }
 
 export interface SupportMessage {
@@ -115,6 +117,11 @@ export interface Order {
   loyaltyDiscount: number;
   pointsRedeemed: number;
   pointsEarned: number;
+  promoDiscount?: number;
+  appliedPromoId?: string;
+  appliedPromoTitle?: string;
+  appliedPromoCode?: string;
+  appliedPromoBenefitType?: PromoBenefitType;
   total: number;
   payment: {
     method: PaymentMethod;
@@ -193,12 +200,22 @@ export interface CustomerProfile {
   updatedAt?: string;
 }
 
+export type PromoBenefitType = 'announcement' | 'fixed_amount' | 'percent' | 'free_item';
+
 export interface PromotionMessage {
   id: string;
   title: string;
   message: string;
   promoCode?: string;
+  benefitType?: PromoBenefitType;
+  discountAmount?: number;
   discountPercent?: number;
+  maxDiscountAmount?: number;
+  freeMenuItemId?: string;
+  freeMenuItemName?: string;
+  minPurchaseAmount?: number;
+  autoApply?: boolean;
+  active?: boolean;
   sentAt: string;
 }
 
@@ -394,10 +411,12 @@ export const DEFAULT_DELIVERY_PRICING: DeliveryPricingConfig = {
 
 export interface DaySchedule {
   enabled: boolean;
-  openTime: string; // "10:00"
-  closeTime: string; // "21:00"
+  openTime: string; // Express / default open time "10:00"
+  closeTime: string; // Express / default close time "21:00"
   expressEnabled: boolean;
   pickupEnabled: boolean;
+  pickupOpenTime?: string; // Separate pickup open time "09:30" (defaults to openTime)
+  pickupCloseTime?: string; // Separate pickup close time "21:30" (defaults to closeTime)
 }
 
 export interface HolidaySchedule {
@@ -407,23 +426,25 @@ export interface HolidaySchedule {
   closed: boolean;
   openTime?: string;
   closeTime?: string;
+  pickupOpenTime?: string;
+  pickupCloseTime?: string;
 }
 
 export interface RestaurantSchedule {
-  weekly: Record<string, DaySchedule>; // '1' (Mon) through '0' or '7' (Sun)
+  weekly: Record<string, DaySchedule>; // '1' (Mon) through '0' (Sun)
   holidays: HolidaySchedule[];
   specialMessageClosed?: string;
 }
 
 export const DEFAULT_RESTAURANT_SCHEDULE: RestaurantSchedule = {
   weekly: {
-    '1': { enabled: true, openTime: '10:00', closeTime: '21:00', expressEnabled: true, pickupEnabled: true },
-    '2': { enabled: true, openTime: '10:00', closeTime: '21:00', expressEnabled: true, pickupEnabled: true },
-    '3': { enabled: true, openTime: '10:00', closeTime: '21:00', expressEnabled: true, pickupEnabled: true },
-    '4': { enabled: true, openTime: '10:00', closeTime: '21:00', expressEnabled: true, pickupEnabled: true },
-    '5': { enabled: true, openTime: '10:00', closeTime: '22:00', expressEnabled: true, pickupEnabled: true },
-    '6': { enabled: true, openTime: '10:00', closeTime: '22:00', expressEnabled: true, pickupEnabled: true },
-    '0': { enabled: true, openTime: '11:00', closeTime: '21:00', expressEnabled: true, pickupEnabled: true },
+    '1': { enabled: true, openTime: '10:00', closeTime: '21:00', expressEnabled: true, pickupEnabled: true, pickupOpenTime: '10:00', pickupCloseTime: '21:00' },
+    '2': { enabled: true, openTime: '10:00', closeTime: '21:00', expressEnabled: true, pickupEnabled: true, pickupOpenTime: '10:00', pickupCloseTime: '21:00' },
+    '3': { enabled: true, openTime: '10:00', closeTime: '21:00', expressEnabled: true, pickupEnabled: true, pickupOpenTime: '10:00', pickupCloseTime: '21:00' },
+    '4': { enabled: true, openTime: '10:00', closeTime: '21:00', expressEnabled: true, pickupEnabled: true, pickupOpenTime: '10:00', pickupCloseTime: '21:00' },
+    '5': { enabled: true, openTime: '10:00', closeTime: '22:00', expressEnabled: true, pickupEnabled: true, pickupOpenTime: '10:00', pickupCloseTime: '22:00' },
+    '6': { enabled: true, openTime: '10:00', closeTime: '22:00', expressEnabled: true, pickupEnabled: true, pickupOpenTime: '10:00', pickupCloseTime: '22:00' },
+    '0': { enabled: true, openTime: '11:00', closeTime: '21:00', expressEnabled: true, pickupEnabled: true, pickupOpenTime: '11:00', pickupCloseTime: '21:00' },
   },
   holidays: [
     { id: 'h1', date: '2026-12-25', name: 'Navidad', closed: true },
@@ -431,6 +452,169 @@ export const DEFAULT_RESTAURANT_SCHEDULE: RestaurantSchedule = {
   ],
   specialMessageClosed: 'El restaurante se encuentra cerrado en este momento. ¡Te esperamos en nuestro horario habitual!',
 };
+
+export interface ScheduleCheckResult {
+  isOpen: boolean;
+  openTime: string;
+  closeTime: string;
+  reason?: string;
+  holidayName?: string;
+  dayClosed?: boolean;
+  modeDisabled?: boolean;
+}
+
+function parseClockMinutes(timeStr: string, fallbackMinutes: number, isClose = false): number {
+  const parts = String(timeStr || '').split(':').map(Number);
+  if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+    return fallbackMinutes;
+  }
+  const mins = parts[0] * 60 + parts[1];
+  if (isClose && mins === 0) return 24 * 60;
+  return mins;
+}
+
+function getCostaRicaClockParts(now: Date): {
+  dateStr: string;
+  dayOfWeek: string;
+  currentMinutes: number;
+} {
+  try {
+    const dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Costa_Rica',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      weekday: 'short',
+      hour12: false,
+    });
+    const parts = dtf.formatToParts(now);
+    const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value || '';
+    const year = get('year');
+    const month = get('month');
+    const day = get('day');
+    const hourRaw = Number(get('hour'));
+    const hour = hourRaw === 24 ? 0 : hourRaw;
+    const minute = Number(get('minute'));
+    const weekdayShort = get('weekday').toLowerCase();
+    const weekdayMap: Record<string, string> = {
+      sun: '0',
+      mon: '1',
+      tue: '2',
+      wed: '3',
+      thu: '4',
+      fri: '5',
+      sat: '6',
+    };
+    const dayOfWeek = weekdayMap[weekdayShort.slice(0, 3)] ?? String(now.getDay());
+    return {
+      dateStr: `${year}-${month}-${day}`,
+      dayOfWeek,
+      currentMinutes: hour * 60 + minute,
+    };
+  } catch {
+    return {
+      dateStr: now.toISOString().slice(0, 10),
+      dayOfWeek: String(now.getDay()),
+      currentMinutes: now.getHours() * 60 + now.getMinutes(),
+    };
+  }
+}
+
+export function evaluateScheduleForMode(
+  scheduleInput: RestaurantSchedule | undefined,
+  mode: OrderMode,
+  now: Date = new Date()
+): ScheduleCheckResult {
+  const schedule = scheduleInput || DEFAULT_RESTAURANT_SCHEDULE;
+  const { dateStr, dayOfWeek, currentMinutes } = getCostaRicaClockParts(now);
+
+  const holiday = (schedule.holidays || []).find((h) => h.date === dateStr);
+  const dayConfig = schedule.weekly?.[dayOfWeek];
+
+  const openTime =
+    mode === 'pickup'
+      ? holiday?.pickupOpenTime || dayConfig?.pickupOpenTime || holiday?.openTime || dayConfig?.openTime || '10:00'
+      : holiday?.openTime || dayConfig?.openTime || '10:00';
+  const closeTime =
+    mode === 'pickup'
+      ? holiday?.pickupCloseTime || dayConfig?.pickupCloseTime || holiday?.closeTime || dayConfig?.closeTime || '21:00'
+      : holiday?.closeTime || dayConfig?.closeTime || '21:00';
+
+  if (holiday && holiday.closed) {
+    return {
+      isOpen: false,
+      openTime,
+      closeTime,
+      holidayName: holiday.name,
+      dayClosed: true,
+      reason: `Lo sentimos, hoy (${holiday.name}) el restaurante se encuentra cerrado por día festivo.`,
+    };
+  }
+
+  if (!dayConfig) {
+    return { isOpen: true, openTime, closeTime };
+  }
+
+  if (!dayConfig.enabled) {
+    return {
+      isOpen: false,
+      openTime,
+      closeTime,
+      dayClosed: true,
+      reason: schedule.specialMessageClosed || 'El restaurante se encuentra cerrado hoy.',
+    };
+  }
+
+  if (mode === 'express' && !dayConfig.expressEnabled) {
+    return {
+      isOpen: false,
+      openTime,
+      closeTime,
+      modeDisabled: true,
+      reason:
+        'El servicio Express a domicilio no está disponible hoy. Puedes elegir Retiro en el local.',
+    };
+  }
+
+  if (mode === 'pickup' && !dayConfig.pickupEnabled) {
+    return {
+      isOpen: false,
+      openTime,
+      closeTime,
+      modeDisabled: true,
+      reason:
+        'El retiro en el local no está disponible hoy. Puedes elegir Express a domicilio.',
+    };
+  }
+
+  const openMinutes = parseClockMinutes(openTime, 10 * 60, false);
+  const closeMinutes = parseClockMinutes(closeTime, 21 * 60, true);
+
+  const withinHours =
+    closeMinutes >= openMinutes
+      ? currentMinutes >= openMinutes && currentMinutes <= closeMinutes
+      : currentMinutes >= openMinutes || currentMinutes <= closeMinutes;
+
+  if (!withinHours) {
+    const modeLabel = mode === 'pickup' ? 'Retiro en el local' : 'Express a domicilio';
+    return {
+      isOpen: false,
+      openTime,
+      closeTime,
+      reason: `Fuera de horario de ${modeLabel} (${openTime} a ${closeTime}). ${
+        schedule.specialMessageClosed || ''
+      }`.trim(),
+    };
+  }
+
+  return {
+    isOpen: true,
+    openTime,
+    closeTime,
+  };
+}
 
 export interface BootstrapState {
   restaurantCoords: Coordinates;
@@ -604,4 +788,218 @@ export function formatBusinessDateLabel(dateKey: string): string {
   if (parts.length !== 3) return dateKey;
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
 }
+
+export function resolvePromoBenefitType(promo: PromotionMessage): PromoBenefitType {
+  if (promo.benefitType) return promo.benefitType;
+  if ((promo.discountAmount || 0) > 0) return 'fixed_amount';
+  if ((promo.discountPercent || 0) > 0) return 'percent';
+  if (promo.freeMenuItemId) return 'free_item';
+  return 'announcement';
+}
+
+export function formatPromoBenefitSummary(
+  promo: PromotionMessage,
+  menu: MenuItem[] = []
+): string {
+  const kind = resolvePromoBenefitType(promo);
+  const minAmt = Math.max(0, Number(promo.minPurchaseAmount) || 0);
+  const minText = minAmt > 0 ? ` en compras desde ${formatCurrency(minAmt)}` : '';
+  if (kind === 'fixed_amount') {
+    return `${formatCurrency(Number(promo.discountAmount) || 0)} de descuento${minText}`;
+  }
+  if (kind === 'percent') {
+    const pct = Math.min(100, Math.max(0, Number(promo.discountPercent) || 0));
+    const cap = Number(promo.maxDiscountAmount) || 0;
+    const capText = cap > 0 ? ` (máx. ${formatCurrency(cap)})` : '';
+    return `${pct}% de descuento${capText}${minText}`;
+  }
+  if (kind === 'free_item') {
+    const item = menu.find((m) => m.id === promo.freeMenuItemId);
+    const itemName = item?.name || promo.freeMenuItemName || 'Producto gratis';
+    return `${itemName} GRATIS${minText}`;
+  }
+  return promo.promoCode ? `Cupón informativo: ${promo.promoCode}` : 'Aviso promocional';
+}
+
+export interface EvaluatedPromotionResult {
+  appliedPromo: PromotionMessage | null;
+  benefitType: PromoBenefitType | null;
+  promoDiscount: number;
+  freeItem: MenuItem | null;
+  codeStatus: 'none' | 'applied' | 'invalid' | 'below_minimum' | 'unavailable';
+  codeTargetPromo: PromotionMessage | null;
+  missingForCode: number;
+  nextAutoPromo: PromotionMessage | null;
+  missingForNextAuto: number;
+}
+
+export function evaluatePromotionForCart(params: {
+  promotions: PromotionMessage[];
+  menu: MenuItem[];
+  subtotal: number;
+  enteredCode?: string;
+}): EvaluatedPromotionResult {
+  const { promotions, menu, subtotal, enteredCode } = params;
+  const cleanCode = (enteredCode || '').trim().toUpperCase();
+  const activePromos = (promotions || []).filter((p) => p && p.active !== false);
+
+  const computePromoValue = (
+    promo: PromotionMessage
+  ): {
+    eligible: boolean;
+    kind: PromoBenefitType;
+    discount: number;
+    freeItem: MenuItem | null;
+    estimatedValue: number;
+    unavailableFreeItem: boolean;
+  } => {
+    const kind = resolvePromoBenefitType(promo);
+    if (kind === 'announcement') {
+      return {
+        eligible: false,
+        kind,
+        discount: 0,
+        freeItem: null,
+        estimatedValue: 0,
+        unavailableFreeItem: false,
+      };
+    }
+
+    if (kind === 'fixed_amount') {
+      const amt = Math.max(0, Number(promo.discountAmount) || 0);
+      const discount = Math.min(subtotal, Math.round(amt));
+      return {
+        eligible: amt > 0,
+        kind,
+        discount,
+        freeItem: null,
+        estimatedValue: amt,
+        unavailableFreeItem: false,
+      };
+    }
+
+    if (kind === 'percent') {
+      const pct = Math.min(100, Math.max(0, Number(promo.discountPercent) || 0));
+      let raw = Math.floor((subtotal * pct) / 100);
+      const cap = Math.max(0, Number(promo.maxDiscountAmount) || 0);
+      if (cap > 0) {
+        raw = Math.min(raw, cap);
+      }
+      const discount = Math.min(subtotal, raw);
+      return {
+        eligible: pct > 0,
+        kind,
+        discount,
+        freeItem: null,
+        estimatedValue: discount,
+        unavailableFreeItem: false,
+      };
+    }
+
+    // free_item
+    const freeItem =
+      menu.find((m) => m.id === promo.freeMenuItemId && m.active && m.available) || null;
+    return {
+      eligible: Boolean(freeItem),
+      kind,
+      discount: 0,
+      freeItem,
+      estimatedValue: freeItem ? freeItem.price : 0,
+      unavailableFreeItem: Boolean(promo.freeMenuItemId && !freeItem),
+    };
+  };
+
+  let codeStatus: EvaluatedPromotionResult['codeStatus'] = 'none';
+  let codeTargetPromo: PromotionMessage | null = null;
+  let missingForCode = 0;
+
+  if (cleanCode) {
+    const matched = activePromos.find(
+      (p) =>
+        (p.promoCode || '').trim().toUpperCase() === cleanCode &&
+        resolvePromoBenefitType(p) !== 'announcement'
+    );
+    if (!matched) {
+      codeStatus = 'invalid';
+    } else {
+      codeTargetPromo = matched;
+      const minAmt = Math.max(0, Number(matched.minPurchaseAmount) || 0);
+      const evaluated = computePromoValue(matched);
+      if (evaluated.unavailableFreeItem) {
+        codeStatus = 'unavailable';
+      } else if (subtotal < minAmt) {
+        codeStatus = 'below_minimum';
+        missingForCode = Math.max(0, minAmt - subtotal);
+      } else if (evaluated.eligible) {
+        codeStatus = 'applied';
+        return {
+          appliedPromo: matched,
+          benefitType: evaluated.kind,
+          promoDiscount: evaluated.discount,
+          freeItem: evaluated.freeItem,
+          codeStatus,
+          codeTargetPromo: matched,
+          missingForCode: 0,
+          nextAutoPromo: null,
+          missingForNextAuto: 0,
+        };
+      }
+    }
+  }
+
+  // Evaluate automatic promotions (autoApply === true OR promos with benefit and no promoCode)
+  const autoCandidates = activePromos.filter((p) => {
+    const kind = resolvePromoBenefitType(p);
+    if (kind === 'announcement') return false;
+    return p.autoApply === true || !(p.promoCode || '').trim();
+  });
+
+  let bestAuto: {
+    promo: PromotionMessage;
+    kind: PromoBenefitType;
+    discount: number;
+    freeItem: MenuItem | null;
+    score: number;
+  } | null = null;
+
+  let nextAutoPromo: PromotionMessage | null = null;
+  let missingForNextAuto = 0;
+
+  for (const promo of autoCandidates) {
+    const minAmt = Math.max(0, Number(promo.minPurchaseAmount) || 0);
+    const ev = computePromoValue(promo);
+    if (!ev.eligible) continue;
+
+    if (subtotal >= minAmt) {
+      if (!bestAuto || ev.estimatedValue > bestAuto.score) {
+        bestAuto = {
+          promo,
+          kind: ev.kind,
+          discount: ev.discount,
+          freeItem: ev.freeItem,
+          score: ev.estimatedValue,
+        };
+      }
+    } else {
+      const missing = minAmt - subtotal;
+      if (!nextAutoPromo || missing < missingForNextAuto) {
+        nextAutoPromo = promo;
+        missingForNextAuto = missing;
+      }
+    }
+  }
+
+  return {
+    appliedPromo: bestAuto?.promo || null,
+    benefitType: bestAuto?.kind || null,
+    promoDiscount: bestAuto?.discount || 0,
+    freeItem: bestAuto?.freeItem || null,
+    codeStatus,
+    codeTargetPromo,
+    missingForCode,
+    nextAutoPromo,
+    missingForNextAuto,
+  };
+}
+
 

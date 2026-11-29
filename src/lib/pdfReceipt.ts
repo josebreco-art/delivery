@@ -69,7 +69,7 @@ export function downloadOrderReceiptPdf(order: Order, restaurantName: string, re
   doc.setFont('helvetica', 'normal');
   for (const item of order.items) {
     doc.text(`${item.quantity}x ${item.name}`, left, y);
-    doc.text(formatCurrency(item.lineTotal), right, y, { align: 'right' });
+    doc.text(item.isPromoGift ? 'GRATIS' : formatCurrency(item.lineTotal), right, y, { align: 'right' });
     y += 5;
     if (item.selectedModifiers.length > 0) {
       doc.setFontSize(9);
@@ -104,6 +104,12 @@ export function downloadOrderReceiptPdf(order: Order, restaurantName: string, re
   doc.text('Costo de envío:', 125, y);
   doc.text(formatCurrency(order.deliveryFee), right, y, { align: 'right' });
   y += 6;
+
+  if ((order.promoDiscount || 0) > 0) {
+    doc.text(`Promo (${order.appliedPromoCode || order.appliedPromoTitle || 'Activa'}):`, 125, y);
+    doc.text(`-${formatCurrency(order.promoDiscount || 0)}`, right, y, { align: 'right' });
+    y += 6;
+  }
 
   if (order.loyaltyDiscount > 0) {
     doc.text(`Canje puntos (${order.pointsRedeemed} pts):`, 125, y);

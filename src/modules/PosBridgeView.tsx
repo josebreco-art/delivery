@@ -16,9 +16,12 @@ import {
   MenuModifier,
   Driver,
   DriverShiftClosure,
+  PromoBenefitType,
+  PromotionMessage,
   PWA_APP_CATALOG,
   calculateDeliveryFee,
   formatCurrency,
+  formatPromoBenefitSummary,
   getExtraKmRate,
   getOrderCode,
   getLocalBusinessDateKey,
@@ -65,6 +68,11 @@ import {
   Star,
   CalendarCheck,
   History,
+  Gift,
+  Percent,
+  Tag,
+  Pause,
+  Play,
 } from 'lucide-react';
 import { InteractiveMap } from '../components/InteractiveMap.tsx';
 
@@ -219,10 +227,20 @@ export const PosBridgeView: React.FC<PosBridgeViewProps> = ({ data, onNotify }) 
   );
   const [newPrice, setNewPrice] = useState('7500');
 
-  // Promotions broadcaster
+  // Promotions broadcaster & economic/free-item rules
   const [promoTitle, setPromoTitle] = useState('');
   const [promoMsg, setPromoMsg] = useState('');
   const [promoCode, setPromoCode] = useState('');
+  const [promoBenefitType, setPromoBenefitType] = useState<PromoBenefitType>('fixed_amount');
+  const [promoDiscountAmount, setPromoDiscountAmount] = useState('500');
+  const [promoDiscountPercent, setPromoDiscountPercent] = useState('10');
+  const [promoMaxDiscount, setPromoMaxDiscount] = useState('');
+  const [promoFreeMenuItemId, setPromoFreeMenuItemId] = useState(
+    () => data.menu.find((m) => m.active && m.available)?.id || data.menu[0]?.id || ''
+  );
+  const [promoMinPurchase, setPromoMinPurchase] = useState('8000');
+  const [promoAutoApply, setPromoAutoApply] = useState(true);
+  const [promoBusyId, setPromoBusyId] = useState<string | null>(null);
 
   // Support reply
   const [selectedOrderId, setSelectedOrderId] = useState<string>(data.orders[0]?.id || '');
@@ -767,6 +785,10 @@ export const PosBridgeView: React.FC<PosBridgeViewProps> = ({ data, onNotify }) 
   const handleSendPromo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!promoTitle.trim() || !promoMsg.trim()) return;
+    if (promoBenefitType !== 'announcement' && !promoAutoApply && !promoCode.trim()) {
+      onNotify('Ingresa un código de cupón o activa la aplicación automática.', 'error');
+      return;
+    }
     try {
       const res = await fetch('/api/promotions', {
         method: 'POST',
@@ -774,17 +796,67 @@ export const PosBridgeView: React.FC<PosBridgeViewProps> = ({ data, onNotify }) 
         body: JSON.stringify({
           title: promoTitle,
           message: promoMsg,
-          promoCode: promoCode || undefined,
+          promoCode: promoCode.trim() || undefined,
+          benefitType: promoBenefitType,
+          discountAmount: promoBenefitType === 'fixed_amount' ? Number(promoDiscountAmount) || 0 : 0,
+          discountPercent: promoBenefitType === 'percent' ? Number(promoDiscountPercent) || 0 : 0,
+          maxDiscountAmount:
+            promoBenefitType === 'percent' && promoMaxDiscount.trim()
+              ? Number(promoMaxDiscount) || 0
+              : undefined,
+          freeMenuItemId: promoBenefitType === 'free_item' ? promoFreeMenuItemId : undefined,
+          minPurchaseAmount:
+            promoBenefitType !== 'announcement' ? Number(promoMinPurchase) || 0 : 0,
+          autoApply: promoBenefitType !== 'announcement' ? promoAutoApply : false,
         }),
       });
-      if (res.ok) {
-        setPromoTitle('');
-        setPromoMsg('');
-        setPromoCode('');
-        onNotify('Promoción enviada en tiempo real a todos los clientes.', 'success');
+      const json = await res.json();
+      if (!res.ok) {
+        onNotify(json.error || 'No se pudo publicar la promoción.', 'error');
+        return;
       }
+      setPromoTitle('');
+      setPromoMsg('');
+      setPromoCode('');
+      onNotify('Promoción publicada y reglas activas en vivo para clientes.', 'success');
     } catch {
       onNotify('Error enviando promoción.', 'error');
+    }
+  };
+
+  const handleTogglePromoActive = async (promo: PromotionMessage) => {
+    setPromoBusyId(promo.id);
+    try {
+      const nextActive = promo.active === false;
+      const res = await fetch(`/api/promotions/${promo.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: nextActive }),
+      });
+      if (res.ok) {
+        onNotify(
+          nextActive ? 'Promoción reactivada en tienda.' : 'Promoción pausada en tienda.',
+          'info'
+        );
+      }
+    } catch {
+      onNotify('No se pudo actualizar la promoción.', 'error');
+    } finally {
+      setPromoBusyId(null);
+    }
+  };
+
+  const handleDeletePromo = async (promoId: string) => {
+    setPromoBusyId(promoId);
+    try {
+      const res = await fetch(`/api/promotions/${promoId}`, { method: 'DELETE' });
+      if (res.ok) {
+        onNotify('Promoción eliminada.', 'info');
+      }
+    } catch {
+      onNotify('Error al eliminar la promoción.', 'error');
+    } finally {
+      setPromoBusyId(null);
     }
   };
 
@@ -2854,17 +2926,42 @@ export const PosBridgeView: React.FC<PosBridgeViewProps> = ({ data, onNotify }) 
             <div className="space-y-1">
               <h2 className="font-display text-xl font-bold flex items-center gap-2">
                 <Clock className="h-5 w-5 text-[#D94E28]" />
-                Programación de Horarios de Atención, Express y Días Festivos
+                Programación de Horarios de Atención (Retiro y Express) y Días Festivos
               </h2>
               <p className="text-xs text-[#5C5852]">
-                Configura los horarios de apertura y cierre para cada día de la semana. Cuando el
-                restaurante esté cerrado o en días festivos programados, la app bloqueará automáticamente
-                la recepción de pedidos y mostrará tu mensaje personalizado.
+                Configura horarios independientes para <strong>Express a domicilio</strong> y{' '}
+                <strong>Retiro en el local</strong> cada día de la semana. Cuando una modalidad o el
+                local estén fuera de horario, la tienda bloqueará automáticamente esa opción y avisará al cliente.
               </p>
             </div>
 
             <div className="space-y-3">
-              <h3 className="text-sm font-bold text-[#171614]">Horario Semanal Regular</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#171614]">
+                  Horario Semanal por Modalidad (Express vs Retiro en local)
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScheduleForm((prev) => {
+                      const nextWeekly = { ...prev.weekly };
+                      for (const key of Object.keys(nextWeekly)) {
+                        const d = nextWeekly[key];
+                        nextWeekly[key] = {
+                          ...d,
+                          pickupOpenTime: d.openTime,
+                          pickupCloseTime: d.closeTime,
+                        };
+                      }
+                      return { ...prev, weekly: nextWeekly };
+                    });
+                    onNotify('Se copió el horario de Express al horario de Retiro en todos los días.', 'info');
+                  }}
+                  className="rounded-lg border border-[#E5E2DC] bg-[#F8F7F4] px-3 py-1.5 text-[11px] font-semibold text-[#171614] hover:bg-[#EFECE6]"
+                >
+                  Igualar Retiro con Express
+                </button>
+              </div>
               <div className="divide-y divide-[#E5E2DC] rounded-xl border border-[#E5E2DC] bg-[#F8F7F4] overflow-hidden">
                 {[
                   { key: '1', label: 'Lunes' },
@@ -2881,107 +2978,179 @@ export const PosBridgeView: React.FC<PosBridgeViewProps> = ({ data, onNotify }) 
                     closeTime: '21:00',
                     expressEnabled: true,
                     pickupEnabled: true,
+                    pickupOpenTime: '10:00',
+                    pickupCloseTime: '21:00',
                   };
+                  const pickupOpen = day.pickupOpenTime || day.openTime;
+                  const pickupClose = day.pickupCloseTime || day.closeTime;
                   return (
-                    <div key={key} className="p-3.5 sm:flex sm:items-center sm:justify-between gap-4">
-                      <div className="flex items-center gap-3 mb-2 sm:mb-0 min-w-[130px]">
-                        <input
-                          type="checkbox"
-                          checked={day.enabled}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setScheduleForm((prev) => ({
-                              ...prev,
-                              weekly: {
-                                ...prev.weekly,
-                                [key]: { ...day, enabled: checked },
-                              },
-                            }));
-                          }}
-                          className="h-4 w-4 rounded accent-[#D94E28]"
-                        />
-                        <span className="text-xs font-bold text-[#171614]">{label}</span>
+                    <div key={key} className="p-3.5 sm:p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-2.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={day.enabled}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setScheduleForm((prev) => ({
+                                ...prev,
+                                weekly: {
+                                  ...prev.weekly,
+                                  [key]: { ...day, enabled: checked },
+                                },
+                              }));
+                            }}
+                            className="h-4 w-4 rounded accent-[#D94E28]"
+                          />
+                          <span className="text-sm font-bold text-[#171614]">{label}</span>
+                          {!day.enabled && (
+                            <span className="rounded bg-[#FEF2F2] px-2 py-0.5 text-[10px] font-bold text-[#B91C1C]">
+                              Cerrado todo el día
+                            </span>
+                          )}
+                        </label>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-3 text-xs">
-                        <div className="flex items-center gap-1">
-                          <span className="text-[#6B665F]">Abre:</span>
-                          <input
-                            type="time"
-                            value={day.openTime}
-                            disabled={!day.enabled}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setScheduleForm((prev) => ({
-                                ...prev,
-                                weekly: {
-                                  ...prev.weekly,
-                                  [key]: { ...day, openTime: val },
-                                },
-                              }));
-                            }}
-                            className="rounded border border-[#E5E2DC] bg-white px-2 py-1 font-mono disabled:opacity-40"
-                          />
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <span className="text-[#6B665F]">Cierra:</span>
-                          <input
-                            type="time"
-                            value={day.closeTime}
-                            disabled={!day.enabled}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setScheduleForm((prev) => ({
-                                ...prev,
-                                weekly: {
-                                  ...prev.weekly,
-                                  [key]: { ...day, closeTime: val },
-                                },
-                              }));
-                            }}
-                            className="rounded border border-[#E5E2DC] bg-white px-2 py-1 font-mono disabled:opacity-40"
-                          />
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pl-0 sm:pl-6">
+                        {/* Horario Express */}
+                        <div className="rounded-lg border border-[#E5E2DC] bg-white px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <label className="flex items-center gap-1.5 cursor-pointer min-w-[115px]">
+                            <input
+                              type="checkbox"
+                              checked={day.expressEnabled}
+                              disabled={!day.enabled}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setScheduleForm((prev) => ({
+                                  ...prev,
+                                  weekly: {
+                                    ...prev.weekly,
+                                    [key]: { ...day, expressEnabled: checked },
+                                  },
+                                }));
+                              }}
+                              className="h-3.5 w-3.5 rounded accent-[#D94E28] disabled:opacity-40"
+                            />
+                            <Bike className="h-3.5 w-3.5 text-[#D94E28]" />
+                            <span className="font-bold text-[#171614]">Express</span>
+                          </label>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex items-center gap-1">
+                              <span className="text-[#6B665F]">Abre:</span>
+                              <input
+                                type="time"
+                                value={day.openTime}
+                                disabled={!day.enabled || !day.expressEnabled}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setScheduleForm((prev) => ({
+                                    ...prev,
+                                    weekly: {
+                                      ...prev.weekly,
+                                      [key]: {
+                                        ...day,
+                                        openTime: val,
+                                        pickupOpenTime: pickupOpen,
+                                        pickupCloseTime: pickupClose,
+                                      },
+                                    },
+                                  }));
+                                }}
+                                className="rounded border border-[#E5E2DC] bg-white px-2 py-1 font-mono disabled:opacity-40"
+                              />
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <span className="text-[#6B665F]">Cierra:</span>
+                              <input
+                                type="time"
+                                value={day.closeTime}
+                                disabled={!day.enabled || !day.expressEnabled}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setScheduleForm((prev) => ({
+                                    ...prev,
+                                    weekly: {
+                                      ...prev.weekly,
+                                      [key]: {
+                                        ...day,
+                                        closeTime: val,
+                                        pickupOpenTime: pickupOpen,
+                                        pickupCloseTime: pickupClose,
+                                      },
+                                    },
+                                  }));
+                                }}
+                                className="rounded border border-[#E5E2DC] bg-white px-2 py-1 font-mono disabled:opacity-40"
+                              />
+                            </div>
+                          </div>
                         </div>
 
-                        <label className="flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={day.expressEnabled}
-                            disabled={!day.enabled}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setScheduleForm((prev) => ({
-                                ...prev,
-                                weekly: {
-                                  ...prev.weekly,
-                                  [key]: { ...day, expressEnabled: checked },
-                                },
-                              }));
-                            }}
-                            className="h-3.5 w-3.5 rounded accent-[#D94E28] disabled:opacity-40"
-                          />
-                          <span className="text-[11px] font-medium text-[#5C5852]">Express</span>
-                        </label>
+                        {/* Horario Retiro en local */}
+                        <div className="rounded-lg border border-[#E5E2DC] bg-white px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <label className="flex items-center gap-1.5 cursor-pointer min-w-[115px]">
+                            <input
+                              type="checkbox"
+                              checked={day.pickupEnabled}
+                              disabled={!day.enabled}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setScheduleForm((prev) => ({
+                                  ...prev,
+                                  weekly: {
+                                    ...prev.weekly,
+                                    [key]: { ...day, pickupEnabled: checked },
+                                  },
+                                }));
+                              }}
+                              className="h-3.5 w-3.5 rounded accent-[#15803D] disabled:opacity-40"
+                            />
+                            <Store className="h-3.5 w-3.5 text-[#15803D]" />
+                            <span className="font-bold text-[#171614]">Retiro local</span>
+                          </label>
 
-                        <label className="flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={day.pickupEnabled}
-                            disabled={!day.enabled}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setScheduleForm((prev) => ({
-                                ...prev,
-                                weekly: {
-                                  ...prev.weekly,
-                                  [key]: { ...day, pickupEnabled: checked },
-                                },
-                              }));
-                            }}
-                            className="h-3.5 w-3.5 rounded accent-[#D94E28] disabled:opacity-40"
-                          />
-                          <span className="text-[11px] font-medium text-[#5C5852]">Retiro</span>
-                        </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex items-center gap-1">
+                              <span className="text-[#6B665F]">Abre:</span>
+                              <input
+                                type="time"
+                                value={pickupOpen}
+                                disabled={!day.enabled || !day.pickupEnabled}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setScheduleForm((prev) => ({
+                                    ...prev,
+                                    weekly: {
+                                      ...prev.weekly,
+                                      [key]: { ...day, pickupOpenTime: val },
+                                    },
+                                  }));
+                                }}
+                                className="rounded border border-[#E5E2DC] bg-white px-2 py-1 font-mono disabled:opacity-40"
+                              />
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <span className="text-[#6B665F]">Cierra:</span>
+                              <input
+                                type="time"
+                                value={pickupClose}
+                                disabled={!day.enabled || !day.pickupEnabled}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setScheduleForm((prev) => ({
+                                    ...prev,
+                                    weekly: {
+                                      ...prev.weekly,
+                                      [key]: { ...day, pickupCloseTime: val },
+                                    },
+                                  }));
+                                }}
+                                className="rounded border border-[#E5E2DC] bg-white px-2 py-1 font-mono disabled:opacity-40"
+                              />
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   );
@@ -3076,73 +3245,322 @@ export const PosBridgeView: React.FC<PosBridgeViewProps> = ({ data, onNotify }) 
           </form>
         )}
 
-        {/* TAB 3: PROMOTIONS BROADCASTER */}
+        {/* TAB 3: PROMOTIONS BROADCASTER & RULES */}
         {activeTab === 'promociones' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <form
               onSubmit={handleSendPromo}
               className="lg:col-span-5 rounded-xl border border-[#E5E2DC] bg-white p-6 space-y-4"
             >
               <h2 className="font-display text-lg font-bold flex items-center gap-2">
                 <Megaphone className="h-5 w-5 text-[#D94E28]" />
-                Enviar Mensaje Promocional a Clientes
+                Crear Promoción con Beneficio Real
               </h2>
               <p className="text-xs text-[#5C5852]">
-                El mensaje aparecerá de inmediato en el banner superior y en el buzón de fidelidad
-                de la tienda del cliente.
+                Configura descuentos en colones, porcentajes o un producto gratis del menú al
+                superar un monto mínimo. Se refleja en el carrito y se valida en el servidor.
               </p>
-              <input
-                required
-                type="text"
-                value={promoTitle}
-                onChange={(e) => setPromoTitle(e.target.value)}
-                placeholder="Título de la promoción (ej. Promo 6 Muslos + Papa)"
-                className="w-full rounded-lg border border-[#E5E2DC] px-3 py-2 text-sm"
-              />
-              <textarea
-                required
-                rows={3}
-                value={promoMsg}
-                onChange={(e) => setPromoMsg(e.target.value)}
-                placeholder="Mensaje para tus clientes..."
-                className="w-full rounded-lg border border-[#E5E2DC] px-3 py-2 text-sm"
-              />
-              <input
-                type="text"
-                value={promoCode}
-                onChange={(e) => setPromoCode(e.target.value)}
-                placeholder="Código de cupón opcional (ej. POLLO20)"
-                className="w-full rounded-lg border border-[#E5E2DC] px-3 py-2 font-mono text-sm uppercase"
-              />
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-[#171614]">
+                  Tipo de beneficio
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'fixed_amount', label: 'Descuento en ₡', icon: Tag },
+                    { id: 'percent', label: 'Porcentaje %', icon: Percent },
+                    { id: 'free_item', label: 'Producto gratis', icon: Gift },
+                    { id: 'announcement', label: 'Solo aviso', icon: Megaphone },
+                  ].map((opt) => {
+                    const Icon = opt.icon;
+                    const active = promoBenefitType === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPromoBenefitType(opt.id as PromoBenefitType)}
+                        className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-[#D94E28] bg-[#FFF5F2] text-[#D94E28]'
+                            : 'border-[#E5E2DC] bg-[#F8F7F4] text-[#5C5852] hover:bg-[#EFECE6]'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <input
+                  required
+                  type="text"
+                  value={promoTitle}
+                  onChange={(e) => setPromoTitle(e.target.value)}
+                  placeholder="Título (ej. Coca Cola GRATIS o ₡1.000 menos)"
+                  className="w-full rounded-lg border border-[#E5E2DC] px-3 py-2 text-sm"
+                />
+                <textarea
+                  required
+                  rows={2}
+                  value={promoMsg}
+                  onChange={(e) => setPromoMsg(e.target.value)}
+                  placeholder="Mensaje visible para el cliente..."
+                  className="w-full rounded-lg border border-[#E5E2DC] px-3 py-2 text-sm"
+                />
+              </div>
+
+              {promoBenefitType === 'fixed_amount' && (
+                <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#E5E2DC] bg-[#F8F7F4] p-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#5C5852] mb-1">
+                      Descuento fijo (₡) *
+                    </label>
+                    <input
+                      required
+                      type="number"
+                      min={100}
+                      step={50}
+                      value={promoDiscountAmount}
+                      onChange={(e) => setPromoDiscountAmount(e.target.value)}
+                      className="w-full rounded-lg border border-[#E5E2DC] bg-white px-3 py-1.5 font-mono text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#5C5852] mb-1">
+                      Compra mínima (₡)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={promoMinPurchase}
+                      onChange={(e) => setPromoMinPurchase(e.target.value)}
+                      placeholder="0 = sin mínimo"
+                      className="w-full rounded-lg border border-[#E5E2DC] bg-white px-3 py-1.5 font-mono text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {promoBenefitType === 'percent' && (
+                <div className="grid grid-cols-3 gap-2.5 rounded-lg border border-[#E5E2DC] bg-[#F8F7F4] p-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#5C5852] mb-1">
+                      Porcentaje % *
+                    </label>
+                    <input
+                      required
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={promoDiscountPercent}
+                      onChange={(e) => setPromoDiscountPercent(e.target.value)}
+                      className="w-full rounded-lg border border-[#E5E2DC] bg-white px-2.5 py-1.5 font-mono text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#5C5852] mb-1">
+                      Compra mín. (₡)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={promoMinPurchase}
+                      onChange={(e) => setPromoMinPurchase(e.target.value)}
+                      className="w-full rounded-lg border border-[#E5E2DC] bg-white px-2.5 py-1.5 font-mono text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#5C5852] mb-1">
+                      Tope máx. (₡)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={promoMaxDiscount}
+                      onChange={(e) => setPromoMaxDiscount(e.target.value)}
+                      placeholder="Opcional"
+                      className="w-full rounded-lg border border-[#E5E2DC] bg-white px-2.5 py-1.5 font-mono text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {promoBenefitType === 'free_item' && (
+                <div className="space-y-3 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] p-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#15803D] mb-1">
+                      Producto gratis del menú *
+                    </label>
+                    <select
+                      required
+                      value={promoFreeMenuItemId}
+                      onChange={(e) => setPromoFreeMenuItemId(e.target.value)}
+                      className="w-full rounded-lg border border-[#BBF7D0] bg-white px-3 py-2 text-xs font-medium text-[#171614]"
+                    >
+                      {data.menu
+                        .filter((m) => m.active)
+                        .map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name} ({formatCurrency(item.price)}){' '}
+                            {!item.available ? '· AGOTADO' : ''}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#15803D] mb-1">
+                      Al comprar un mínimo de (₡)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={promoMinPurchase}
+                      onChange={(e) => setPromoMinPurchase(e.target.value)}
+                      placeholder="Ej. 10000"
+                      className="w-full rounded-lg border border-[#BBF7D0] bg-white px-3 py-1.5 font-mono text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {promoBenefitType !== 'announcement' && (
+                <div className="space-y-2.5 rounded-lg border border-[#E5E2DC] p-3">
+                  <label className="flex items-start gap-2.5 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={promoAutoApply}
+                      onChange={(e) => setPromoAutoApply(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-[#D94E28]"
+                    />
+                    <span>
+                      <strong className="text-[#171614] block">
+                        Aplicar automáticamente en el carrito
+                      </strong>
+                      <span className="text-[#5C5852]">
+                        Si lo desmarcas, el cliente deberá escribir el código de cupón para
+                        activarla.
+                      </span>
+                    </span>
+                  </label>
+                  <input
+                    type="text"
+                    required={!promoAutoApply}
+                    value={promoCode}
+                    onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                    placeholder={
+                      promoAutoApply
+                        ? 'Código de cupón opcional (ej. SABOR10)'
+                        : 'Código de cupón obligatorio (ej. POLLO1000) *'
+                    }
+                    className="w-full rounded-lg border border-[#E5E2DC] px-3 py-2 font-mono text-sm uppercase"
+                  />
+                </div>
+              )}
+
+              {promoBenefitType === 'announcement' && (
+                <input
+                  type="text"
+                  value={promoCode}
+                  onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                  placeholder="Código informativo opcional"
+                  className="w-full rounded-lg border border-[#E5E2DC] px-3 py-2 font-mono text-sm uppercase"
+                />
+              )}
+
               <button
                 type="submit"
                 className="w-full rounded-lg bg-[#D94E28] py-2.5 text-xs font-semibold text-white hover:bg-[#BF3F1D]"
               >
-                Publicar y Notificar a Clientes
+                Publicar Promoción en Vivo
               </button>
             </form>
 
             <div className="lg:col-span-7 rounded-xl border border-[#E5E2DC] bg-white p-6 space-y-4">
               <h3 className="font-display text-lg font-bold">
-                Campañas Enviadas ({data.promotions.length})
+                Campañas y Reglas Activas ({data.promotions.length})
               </h3>
               <div className="divide-y divide-[#F0EDE7]">
-                {data.promotions.map((p) => (
-                  <div key={p.id} className="py-3.5 space-y-1">
-                    <div className="flex justify-between items-center">
-                      <span className="font-semibold text-sm">{p.title}</span>
-                      <span className="text-xs text-[#6B665F] tabular-nums">
-                        {new Date(p.sentAt).toLocaleString('es-CR')}
-                      </span>
+                {data.promotions.map((p) => {
+                  const isActive = p.active !== false;
+                  const summary = formatPromoBenefitSummary(p, data.menu);
+                  return (
+                    <div key={p.id} className="py-3.5 space-y-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-sm text-[#171614]">
+                              {p.title}
+                            </span>
+                            <span
+                              className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                isActive
+                                  ? 'bg-[#DCFCE7] text-[#15803D]'
+                                  : 'bg-[#F3F4F6] text-[#6B7280]'
+                              }`}
+                            >
+                              {isActive ? 'Activa' : 'Pausada'}
+                            </span>
+                            {p.benefitType && p.benefitType !== 'announcement' && (
+                              <span className="rounded bg-[#FFF5F2] px-2 py-0.5 text-[10px] font-semibold text-[#D94E28]">
+                                {p.autoApply ? 'Automática' : 'Requiere cupón'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-semibold text-[#15803D]">{summary}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={promoBusyId === p.id}
+                            onClick={() => handleTogglePromoActive(p)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5E2DC] px-2.5 py-1 text-[11px] font-semibold text-[#171614] hover:bg-[#F8F7F4]"
+                          >
+                            {isActive ? (
+                              <>
+                                <Pause className="h-3 w-3" />
+                                Pausar
+                              </>
+                            ) : (
+                              <>
+                                <Play className="h-3 w-3 text-[#15803D]" />
+                                Activar
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={promoBusyId === p.id}
+                            onClick={() => handleDeletePromo(p.id)}
+                            title="Eliminar promoción"
+                            className="rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] p-1.5 text-[#B91C1C] hover:bg-[#FEE2E2]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-xs text-[#5C5852]">{p.message}</p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B665F]">
+                        {p.promoCode ? (
+                          <span className="font-mono font-semibold text-[#D94E28]">
+                            Código: {p.promoCode}
+                          </span>
+                        ) : (
+                          <span>Sin código necesario</span>
+                        )}
+                        <span className="tabular-nums">
+                          {new Date(p.sentAt).toLocaleString('es-CR')}
+                        </span>
+                      </div>
                     </div>
-                    <p className="text-xs text-[#5C5852]">{p.message}</p>
-                    {p.promoCode && (
-                      <p className="text-xs font-mono font-semibold text-[#D94E28]">
-                        Código: {p.promoCode}
-                      </p>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
